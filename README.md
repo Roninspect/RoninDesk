@@ -34,6 +34,12 @@ It is written in [Blood](https://blood-lang.org), a new language that compiles t
 
 ## RoninDesk, RustDesk or AnyDesk?
 
+**The big difference: your own private network, built in.** RoninDesk links your PCs with an encrypted network of their own. It is the idea behind Tailscale, but inside the app, with no second program and no account.
+
+- **Low delay:** your screen goes straight from PC to PC when it can, with no detour through a server
+- **Only your PCs:** a PC you did not pair is refused before it sees anything
+- **Backup route:** if a direct line is not possible, an encrypted relay takes over
+
 Looking for an AnyDesk, TeamViewer or RustDesk alternative? They are bigger and do more. RoninDesk does one job: connecting **your own** Windows PCs.
 
 | | RoninDesk | RustDesk, AnyDesk |
