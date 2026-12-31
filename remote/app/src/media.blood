@@ -1,0 +1,83 @@
+namespace remote.media
+
+/// The screen, mouse and keyboard of this PC while it is being controlled.
+pub shareable extern service Host {
+    fn open(bitrate: u32, allow_hardware: u32, max_width: u32, fps: u32) -> i64 = "hs_open"
+    fn frame(mut out: [u8], wait_ms: u32, key: u32, again: u32) -> i64 = "hs_frame"
+    fn close() = "hs_close"
+    fn bitrate(bits: u32) = "hs_bitrate"
+    fn made_us() -> i64 = "hs_made_us"
+    fn move_to(x: u32, y: u32) -> i64 = "in_move"
+    fn button(button: u32, down: u32) -> i64 = "in_button"
+    fn wheel(amount: i32, sideways: u32) -> i64 = "in_wheel"
+    fn key(scan: u32, extended: u32, down: u32) -> i64 = "in_key"
+    fn release() -> i64 = "in_release"
+}
+
+/// The window that shows the other PC.
+pub shareable extern service Viewer {
+    fn open(title: [u8]) -> i64 = "vw_open"
+    fn frame(data: [u8]) -> i64 = "vw_frame"
+    fn input(mut out: [u8], wait_ms: u32) -> i64 = "vw_input"
+    fn close() = "vw_close"
+    fn choose(fps: u32, quality: u32, keep: u32) = "vw_choose"
+    fn chosen() -> i64 = "vw_chosen"
+    fn numbers(fps: u32, delay_ms: u32, ping_ms: u32, direct: u32, kbps: u32, w: u32, h: u32) = "vw_numbers"
+    fn shown() -> i64 = "vw_shown"
+}
+
+pub const EVENT: u64 = 8
+
+@derive(Copy, Eq)
+pub enum Input {
+    Move { x: u32, y: u32 }
+    Button { which: u32, down: bool }
+    Wheel { amount: i32, sideways: bool }
+    Key { scan: u32, extended: bool, down: bool }
+}
+
+/// Reads one 8-byte event. Anything out of range is dropped, never passed on.
+pub fn read_input(e: [u8]) -> Option<Input> {
+    if e.len() != EVENT { return .None }
+    let x: u32 = e[4].to_u32() | (e[5].to_u32() << 8)
+    let y: u32 = e[6].to_u32() | (e[7].to_u32() << 8)
+    let kind = e[0]
+    if kind == 'M' { return .Some(Input.Move { x, y }) }
+    if kind == 'B' && e[1] < 5 && e[2] < 2 { return .Some(Input.Button { which: e[1].to_u32(), down: e[2] == 1 }) }
+    if kind == 'W' && e[1] < 2 {
+        let amount: i32 = if x >= 32768 { x.to_i32() - 65536 } else { x.to_i32() }
+        return .Some(Input.Wheel { amount, sideways: e[1] == 1 })
+    }
+    if kind == 'K' && e[1] > 0 && e[2] < 2 && e[3] < 2 {
+        return .Some(Input.Key { scan: e[1].to_u32(), extended: e[2] == 1, down: e[3] == 1 })
+    }
+    .None
+}
+
+fn bit(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+pub fn play(i: Input) needs { Host } {
+    let _ = match i {
+        .Move { x, y } => Host.move_to(x, y)
+        .Button { which, down } => Host.button(which, bit(down))
+        .Wheel { amount, sideways } => Host.wheel(amount, bit(sideways))
+        .Key { scan, extended, down } => Host.key(scan, bit(extended), bit(down))
+    }
+}
+
+test "input events are read exactly" {
+    assert read_input(b"M\x00\x00\x00\xff\xff\x01\x00") == .Some(Input.Move { x: 65535, y: 1 })
+    assert read_input(b"B\x01\x01\x00\x00\x00\x00\x00") == .Some(Input.Button { which: 1, down: true })
+    assert read_input(b"W\x00\x00\x00\x88\xff\x00\x00") == .Some(Input.Wheel { amount: -120, sideways: false })
+    assert read_input(b"W\x01\x00\x00\x78\x00\x00\x00") == .Some(Input.Wheel { amount: 120, sideways: true })
+    assert read_input(b"K\x1e\x00\x01\x00\x00\x00\x00") == .Some(Input.Key { scan: 30, extended: false, down: true })
+}
+
+test "nonsense input is dropped" {
+    assert read_input(b"") is .None
+    assert read_input(b"M\x00\x00") is .None
+    assert read_input(b"Q\x00\x00\x00\x00\x00\x00\x00") is .None
+    assert read_input(b"B\x05\x01\x00\x00\x00\x00\x00") is .None
+    assert read_input(b"B\x00\x02\x00\x00\x00\x00\x00") is .None
+    assert read_input(b"K\x00\x00\x01\x00\x00\x00\x00") is .None
+}

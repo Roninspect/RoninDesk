@@ -1,0 +1,125 @@
+namespace remote.pairing
+
+/// Letters and digits that cannot be mistaken for each other (no I, L, O or U).
+const ALPHABET: [u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+pub const CODE_LEN: u64 = 12
+pub const CODE_LIFE_MS: u64 = 600_000
+/// Slows down anyone trying to guess a code from its public address.
+const STRETCH: u32 = 20_000
+
+@derive(Copy)
+pub enum CodeError { WrongLength, WrongLetter }
+
+/// The two values both PCs work out from the same code.
+@derive(Copy)
+pub struct Meeting {
+    /// Secret key of the temporary address where the PCs meet.
+    address_secret: [u8; 32]
+    /// Sent over the encrypted line to prove the caller typed the code.
+    proof: [u8; 32]
+}
+
+/// A new random code, without dashes.
+pub fn new_code() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(CODE_LEN)?
+    code_from(raw)
+}
+
+/// 256 is a multiple of 32, so every letter is equally likely.
+fn code_from(raw: [u8]) -> str {
+    let out = ""
+    for b in raw {
+        out.push_char(std.text.Char(ALPHABET[b & 31].to_u32()))
+    }
+    out
+}
+
+/// `ABCDEFGH1234` as `ABCD-EFGH-1234`.
+pub fn pretty(code: str) -> str {
+    let out = ""
+    let i = 0u64
+    for c in code.chars() {
+        if i > 0 && i % 4 == 0 { out.push("-") }
+        out.push_char(c)
+        i += 1
+    }
+    out
+}
+
+/// Accepts what a person types: any case, with spaces or dashes, O for 0, I or L for 1.
+pub fn clean(typed: str) -> str fails { CodeError } {
+    let out = ""
+    let n = 0u64
+    for b in std.bytes.of_str(typed) {
+        if b == ' ' || b == '-' { continue }
+        let up: u8 = if b >= 'a' && b <= 'z' { b - 32 } else { b }
+        let c: u8 = if up == 'O' { '0' } else if up == 'I' || up == 'L' { '1' } else { up }
+        if !known(c) { fail CodeError.WrongLetter }
+        out.push_char(std.text.Char(c.to_u32()))
+        n += 1
+    }
+    if n != CODE_LEN { fail CodeError.WrongLength }
+    out
+}
+
+fn known(c: u8) -> bool {
+    for a in ALPHABET {
+        if a == c { return true }
+    }
+    false
+}
+
+/// Works out where to meet and how to prove the code was typed.
+pub fn meeting(code: str) -> Meeting fails { std.crypto.Pbkdf2Error } {
+    let root = std.crypto.pbkdf2_hmac_sha256(std.bytes.of_str(code), b"remote-desk pairing v1", STRETCH, 32)?
+    Meeting {
+        address_secret: std.crypto.hmac_sha256(root, b"address")
+        proof: std.crypto.hmac_sha256(root, b"proof")
+    }
+}
+
+/// True when a code may still be used.
+pub fn usable(made_ms: u64, now_ms: u64, used: bool) -> bool {
+    !used && now_ms >= made_ms && now_ms - made_ms < CODE_LIFE_MS
+}
+
+test "codes are 12 clear letters and read back the same" {
+    let raw: Vec<u8> = b"\x00\x01\x1f\x20\xff\x0a\x0b\x0c\x0d\x0e\x0f\x10"
+    let code = code_from(raw)
+    assert code == "01Z0ZABCDEFG"
+    assert pretty(code) == "01Z0-ZABC-DEFG"
+    assert (clean(pretty(code)) ?? "") == code
+}
+
+test "typing mistakes that look the same are forgiven" {
+    assert (clean("olzo zabc defg") ?? "") == "01Z0ZABCDEFG"
+}
+
+test "wrong codes are refused" {
+    assert (clean("ABC") ?? "refused") == "refused"
+    assert (clean("01Z0-ZABC-DEFG-H") ?? "refused") == "refused"
+    assert (clean("01Z0-ZABC-DEF!") ?? "refused") == "refused"
+    assert (clean("") ?? "refused") == "refused"
+}
+
+test "both PCs work out the same meeting, and another code gives another" {
+    let ok: Result<bool, std.crypto.Pbkdf2Error> = try {
+        let a = meeting("01Z0ZABCDEFG")?
+        let b = meeting("01Z0ZABCDEFG")?
+        let c = meeting("01Z0ZABCDEFH")?
+        assert std.crypto.ct_eq(a.address_secret, b.address_secret)
+        assert std.crypto.ct_eq(a.proof, b.proof)
+        assert !std.crypto.ct_eq(a.address_secret, c.address_secret)
+        assert !std.crypto.ct_eq(a.address_secret, a.proof)
+        true
+    }
+    assert ok is .Ok(_)
+}
+
+test "a code stops working after use or 10 minutes" {
+    assert usable(1000, 1000, false)
+    assert usable(1000, 600_999, false)
+    assert !usable(1000, 601_000, false)
+    assert !usable(1000, 2000, true)
+    assert !usable(5000, 4000, false)
+}

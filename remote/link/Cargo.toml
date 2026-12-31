@@ -1,0 +1,19 @@
+[package]
+name = "remote_link"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = "debuginfo"

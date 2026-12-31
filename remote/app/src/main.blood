@@ -1,0 +1,129 @@
+namespace remote.main
+
+fn setting(name: str, otherwise: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name) ?? otherwise.clone()
+}
+
+fn line(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$s\n")
+}
+
+
+fn run(cmd: str, arg: str, dir: str, name: str)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.setup.Sign, std.tasks.Tasks }
+    fails { remote.engine.Problem }
+{
+    let keys = remote.engine.load_keys(dir)?
+    let saved = remote.engine.load_saved(dir)?
+    if cmd == "show-code" {
+        let code = remote.pairing.new_code() catch { _ => fail remote.engine.Problem.BadCode }
+        line("code ${remote.pairing.pretty(code)}")
+        let pc = remote.engine.offer(code, remote.engine.my_card(keys, name)?, 60_000, { => false })?
+        line("paired ${pc.name}")
+        remote.trust.remember(mut saved, move pc)
+        remote.engine.store_saved(dir, saved)?
+    } else if cmd == "enter-code" {
+        let pc = remote.engine.enter(arg, keys, remote.engine.my_card(keys, name)?, 40_000)?
+        line("paired ${pc.name}")
+        remote.trust.remember(mut saved, move pc)
+        remote.engine.store_saved(dir, saved)?
+    } else if cmd == "host" {
+        let (node, _) = remote.engine.open(keys.host)?
+        line("hosting")
+        remote.session.serve(dir, node, name, arg == "look-only")
+    } else if cmd == "status" {
+        let (node, _) = remote.engine.open(keys.viewer)?
+        for pc in saved {
+            let .Some(raw) = remote.trust.unhex(pc.host_id) else { continue }
+            let word = match remote.engine.presence(node, raw, 10_000) {
+                .Online { .. } => "online"
+                .InUse { .. } => "in use"
+                .Offline => "offline"
+                .NotPaired => "not paired"
+            }
+            line("${pc.name}: $word")
+        }
+        remote.link.Wire.stop(node)
+    } else {
+        line("show-code | enter-code CODE | host | status")
+    }
+}
+
+/// The normal way to start: the window, with a worker behind it.
+fn app(dir: str, name: str, start_open: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.setup.System, remote.setup.Tray, ui.WindowHost, std.tasks.Tasks }
+{
+    let board = std.sync.Shared.new_mutex(remote.desk.blank())
+    defer std.sync.Shared.release_mutex(move board)
+    {
+        scope {
+            let task = fork {
+                let r = try remote.desk.work(board, dir, name)
+                if r is .Err(p) {
+                    std.sync.Shared.with_mutex(board) { mut b => b.phase = remote.desk.Phase.Bad { text: remote.engine.why(p) } }
+                }
+            }
+            remote.window.show(board, name, start_open)
+            std.sync.Shared.with_mutex(board) { mut b => b.quit = true }
+            task.join_ok()
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
+    let role = provide { remote.setup.System } { remote.setup.System.role() }
+    if role != remote.setup.WINDOW && role != remote.setup.TRAY { return provide { remote.link.Wire, remote.media.Host, remote.setup.Sign, remote.setup.System, std.tasks.PoolTasks } { in_background(role) } }
+    let dir = setting("REMOTE_DIR", "")
+    let open = role != remote.setup.TRAY
+    if dir == "" {
+        let .Some(d) = provide { remote.setup.System } { remote.setup.folder(true) } else { return 1 }
+        dir = d
+        if !open && !remote.prefs.load(dir).sign_in { return 0 }
+        if provide { remote.setup.System } { remote.setup.System.first_window(if open { 1 } else { 0 }) } == 0 { return 0 }
+        provide { remote.setup.System } { remote.setup.System.tidy() }
+    }
+    let name = setting("REMOTE_NAME", setting("COMPUTERNAME", "My PC"))
+    let cmd = setting("REMOTE_CMD", "")
+    if cmd == "" {
+        provide { remote.link.Wire, remote.media.Viewer, remote.setup.System, remote.setup.Tray, ui.WindowHost, std.tasks.PoolTasks } { app(dir, name, open) }
+        return 0
+    }
+    let r = provide { remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.setup.Sign, std.tasks.PoolTasks } { try run(cmd, setting("REMOTE_ARG", ""), dir, name) }
+    match r {
+        .Ok(_) => 0
+        .Err(p) => {
+            line(remote.engine.why(p))
+            1
+        }
+    }
+}
+
+/// The parts that Windows starts: the service, its host part, and switching
+/// them on or off with administrator rights.
+fn in_background(role: i64) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, remote.link.Wire, remote.media.Host, remote.setup.Sign, remote.setup.System, std.tasks.Tasks }
+{
+    if role == remote.setup.HOST {
+        let .Some(dir) = remote.setup.folder(false) else { return 1 }
+        let name = setting("COMPUTERNAME", "My PC")
+        let r = try host(dir, name)
+        return if r is .Ok(_) { 0 } else { 1 }
+    }
+    let r = if role == remote.setup.SERVICE { remote.setup.System.run_service() }
+        else if role == remote.setup.TURN_ON { remote.setup.System.turn_on() }
+        else if role == remote.setup.UNINSTALL { remote.setup.System.uninstall() }
+        else { remote.setup.System.turn_off() }
+    if r == 1 { 0 } else { 1 }
+}
+
+fn host(dir: str, name: str)
+    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Host, remote.setup.Sign, std.tasks.Tasks }
+    fails { remote.engine.Problem }
+{
+    // Only the window makes keys, so this part never starts under a new identity.
+    let there = std.sys.Fs.exists("$dir/keys.bin") catch { _ => fail remote.engine.Problem.Storage }
+    if !there { fail remote.engine.Problem.DamagedKeys }
+    let keys = remote.engine.load_keys(dir)?
+    let (node, _) = remote.engine.open(keys.host)?
+    remote.session.serve(dir, node, name, false)
+}

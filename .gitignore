@@ -1,0 +1,23 @@
+# Built files
+*.exe
+*.old
+*.lib
+*.dll
+*.pdb
+*.obj
+*.o
+*.res
+target/
+.blood/
+
+# Private: never publish a PC's keys or its list of paired PCs
+keys.bin
+pcs.txt
+settings.txt
+
+# Early experiments
+/hello/
+/remote/uiprobe/
+/remote/old/
+/remote/app-window.png
+/RoninDesk-logo.png

@@ -1,0 +1,53 @@
+namespace remote.setup
+
+/// Starting with Windows, and the parts of this program that run without a window.
+pub shareable extern service System {
+    fn role() -> i64 = "sv_role"
+    fn first_window(show: u32) -> i64 = "sv_first_window"
+    fn data_dir(mut out: [u8], create: u32) -> i64 = "sv_data_dir"
+    fn state() -> i64 = "sv_state"
+    fn ask(what: u32) -> i64 = "sv_ask"
+    fn turn_on() -> i64 = "sv_turn_on"
+    fn turn_off() -> i64 = "sv_turn_off"
+    fn run_service() -> i64 = "sv_run"
+    fn uninstall() -> i64 = "sv_uninstall"
+    fn tidy() = "sv_tidy"
+}
+
+/// The icon next to the clock.
+pub shareable extern service Tray {
+    fn start() -> i64 = "tr_start"
+    fn stop() = "tr_stop"
+    fn pc(name: [u8], online: u32) = "tr_pc"
+    fn next() -> i64 = "tr_next"
+    fn front() = "tr_front"
+    fn dress() = "tr_dress"
+    fn mouse() -> i64 = "tr_mouse"
+    fn size() -> i64 = "tr_size"
+    fn fill(mut out: [u8], cells: [u32], cols: u32, w: u32, h: u32) -> i64 = "tr_fill"
+}
+
+/// The sign on a PC that is being controlled, with its Stop button.
+pub shareable extern service Sign {
+    fn show() = "bn_show"
+    fn hide() = "bn_hide"
+    fn stopped() -> i64 = "bn_stopped"
+}
+
+pub const WINDOW: i64 = 0
+pub const SERVICE: i64 = 1
+pub const HOST: i64 = 2
+pub const TURN_ON: i64 = 3
+pub const TURN_OFF: i64 = 4
+pub const UNINSTALL: i64 = 6
+pub const TRAY: i64 = 7
+
+/// The fixed folder shared by the window and the always-running part.
+pub fn folder(create: bool) -> Option<str> needs { System } {
+    let buf: [u8; 600] = [0; 600]
+    let n = System.data_dir(mut buf, if create { 1 } else { 0 })
+    if n <= 0 { return .None }
+    let raw: Vec<u8> = []
+    for i in 0u64..n.to_u64() { raw.push(buf[i]) }
+    (try std.text.from_utf8(raw)).ok()
+}

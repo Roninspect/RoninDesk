@@ -1,0 +1,164 @@
+namespace remote.pace
+
+// Keeps the picture quick on slow internet. The other PC confirms each picture,
+// so the time from sending to showing is known, and the quality follows it.
+
+pub const AUTO: u32 = 0
+pub const SHARP: u32 = 1
+pub const FAST: u32 = 2
+
+const RING: u64 = 64
+const FLOOR: u32 = 600_000
+
+pub struct Pace {
+    /// When each of the last pictures was sent, in microseconds.
+    times: Vec<u64>
+    sent: u64 = 0
+    seen: u64 = 0
+    /// Quickest trip since the last `settle`, and the quickest one overall.
+    trip: u64 = 0
+    best: u64 = 0
+    /// Latest trip, for showing.
+    last: u64 = 0
+    bytes: u64 = 0
+    rate: u32 = 12_000_000
+    quality: u32 = 0
+    fps: u32 = 60
+}
+
+pub fn fresh() -> Pace { Pace { times: Vec.filled(RING, 0u64) } }
+
+pub fn ceiling(quality: u32) -> u32 {
+    if quality == SHARP { 25_000_000 } else if quality == FAST { 5_000_000 } else { 16_000_000 }
+}
+
+pub fn choose(mut p: Pace, fps: u32, quality: u32) {
+    p.fps = if fps == 30 { 30 } else { 60 }
+    p.quality = if quality > FAST { AUTO } else { quality }
+    p.rate = if p.quality == SHARP { 20_000_000 } else if p.quality == FAST { 4_000_000 } else { 12_000_000 }
+}
+
+pub fn sent(mut p: Pace, now: u64, size: u64) {
+    p.sent += 1
+    p.times[p.sent % RING] = now
+    p.bytes += size
+}
+
+/// The other PC has shown picture number `count`. Impossible numbers are ignored.
+pub fn shown(mut p: Pace, now: u64, count: u64) {
+    if count <= p.seen || count > p.sent { return }
+    p.seen = count
+    if p.sent - count >= RING { return }
+    let at = p.times[count % RING]
+    if now < at { return }
+    let t = now - at + 1
+    p.last = t
+    if p.trip == 0 || t < p.trip { p.trip = t }
+    if p.best == 0 || t < p.best { p.best = t }
+}
+
+/// False while pictures are piling up on the way: a newer one sent later
+/// arrives sooner than one stuck in a queue. An older app confirms nothing and
+/// is never held back.
+pub fn may_send(p: Pace, now: u64) -> bool {
+    if p.seen == 0 || p.sent == p.seen { return true }
+    if p.sent - p.seen >= RING { return false }
+    let oldest = p.times[(p.seen + 1) % RING]
+    now < oldest + p.best * 2 + 40_000
+}
+
+/// Called every half second. Returns true when the rate changed enough to matter.
+pub fn settle(mut p: Pace, now: u64, span_us: u64) -> bool {
+    let before = p.rate
+    let used = if span_us == 0 { 0u64 } else { p.bytes * 8 * 1_000_000 / span_us }
+    let stuck = p.seen != 0 && p.sent > p.seen && p.sent - p.seen < RING && now > p.times[(p.seen + 1) % RING] + p.best * 2 + 300_000
+    let rate = p.rate.to_u64()
+    if stuck {
+        rate = rate / 2
+    } else if p.trip > p.best + 60_000 && p.trip > p.best * 3 / 2 {
+        rate = rate * 3 / 4
+    } else if p.trip != 0 && p.trip < p.best + 25_000 && used * 10 > rate * 6 {
+        rate = rate * 11 / 10
+    }
+    let top = ceiling(p.quality).to_u64()
+    if rate > top { rate = top }
+    if rate < FLOOR.to_u64() { rate = FLOOR.to_u64() }
+    p.rate = rate.to_u32()
+    // The quickest trip slowly gives way, in case the route itself changed.
+    p.best += p.best / 64
+    p.trip = 0
+    p.bytes = 0
+    p.rate != before
+}
+
+/// Widest picture worth sending at this rate. Two limits, so it does not flip
+/// back and forth around one.
+pub fn width(p: Pace, now_width: u32) -> u32 {
+    if p.quality == SHARP { return 3840 }
+    if p.quality == FAST { return 1280 }
+    if p.rate < 2_000_000 { return 1280 }
+    if p.rate > 4_000_000 { return 2560 }
+    now_width
+}
+
+test "a quick line gets a better picture, up to the limit" {
+    let p = fresh()
+    choose(mut p, 60, AUTO)
+    let now = 1_000_000u64
+    for _i in 0u64..40 {
+        for _j in 0u64..30 {
+            sent(mut p, now, 60_000)
+            shown(mut p, now + 15_000, p.sent)
+            now += 16_666
+        }
+        let _ = settle(mut p, now, 500_000)
+    }
+    assert p.rate == ceiling(AUTO)
+}
+
+test "a slow line lowers the picture instead of adding delay" {
+    let p = fresh()
+    choose(mut p, 60, AUTO)
+    sent(mut p, 1_000, 10)
+    shown(mut p, 21_000, 1)
+    let now = 100_000u64
+    for _i in 0u64..12 {
+        sent(mut p, now, 60_000)
+        shown(mut p, now + 250_000, p.sent)
+        now += 500_000
+        let _ = settle(mut p, now, 500_000)
+    }
+    assert p.rate < 2_000_000 && p.rate >= FLOOR
+    assert width(p, 2560) == 1280
+}
+
+test "sending waits while pictures pile up, and starts again after" {
+    let p = fresh()
+    sent(mut p, 1_000, 10)
+    assert may_send(p, 900_000)
+    shown(mut p, 11_000, 1)
+    sent(mut p, 20_000, 10)
+    assert may_send(p, 40_000)
+    assert !may_send(p, 200_000)
+    let before = p.rate
+    assert settle(mut p, 900_000, 500_000) && p.rate == before / 2
+    shown(mut p, 910_000, 2)
+    assert may_send(p, 910_001)
+}
+
+test "false confirmations change nothing" {
+    let p = fresh()
+    sent(mut p, 1_000, 10)
+    shown(mut p, 2_000, 99)
+    assert p.seen == 0
+    shown(mut p, 2_000, 1)
+    shown(mut p, 9_000, 1)
+    assert p.last == 1_001
+}
+
+test "an older app that confirms nothing is not held back" {
+    let p = fresh()
+    for i in 0u64..200 { sent(mut p, i, 10) }
+    assert may_send(p, 99_000_000)
+    assert !settle(mut p, 99_000_000, 500_000)
+}

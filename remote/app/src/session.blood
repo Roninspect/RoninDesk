@@ -1,0 +1,374 @@
+namespace remote.session
+
+const FRAME_MAX: u64 = 16_777_216
+/// How often a still picture is sent again, to sharpen it.
+const POLISH: u64 = 8
+
+// Short messages next to the picture. Older copies of the app skip the ones
+// they do not know.
+//   to the controlled PC:  I input   F full picture   A picture shown   O options
+//   to the controlling PC: S stopped here   T numbers
+
+priv fn micros() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000 }
+
+priv fn put(mut out: Vec<u8>, v: u32) {
+    for i in 0u32..4 { out.push(((v >> (i * 8)) & 255).to_u8()) }
+}
+
+/// Reads a number written by `put`; missing bytes make it nothing.
+pub fn get(b: [u8], at: u64) -> Option<u32> {
+    if at + 4 > b.len() { return .None }
+    .Some(b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24))
+}
+
+priv fn note(kind: u8, parts: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(kind)
+    for p in parts { put(mut out, p) }
+    out
+}
+
+/// Shares this PC's screen with a caller that was already let in, until either
+/// side ends it.
+pub fn share(peer: i64, look_only: bool) needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Clock, std.tasks.Tasks } {
+    remote.setup.Sign.show()
+    let want_key = std.sync.Atomic.new(true)
+    let over = std.sync.Atomic.new(false)
+    let pace = std.sync.Shared.new_mutex(remote.pace.fresh())
+    defer std.sync.Shared.release_mutex(move pace)
+    scope {
+        let hands = fork { obey(peer, look_only, pace, want_key, over) }
+        show(peer, pace, want_key, over)
+        over.store(true, .SeqCst)
+        hands.join_ok()
+    }
+    let _ = remote.media.Host.release()
+    if remote.setup.Sign.stopped() != 0 {
+        // Tells the caller not to come straight back, and waits for it to hang up.
+        remote.engine.say(peer, b"S")
+        let end = micros() + 1_500_000
+        let scrap: [u8; 512] = [0; 512]
+        while micros() < end && remote.link.Wire.recv(peer, remote.link.CONTROL, mut scrap, 100) >= 0 {}
+    }
+    remote.setup.Sign.hide()
+}
+
+/// Plays the caller's mouse and keyboard, and notes what it reports.
+fn obey(peer: i64, look_only: bool, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Host, std.sys.Clock }
+{
+    let buf: Vec<u8> = Vec.filled(8192, 0u8)
+    while !over.load(.SeqCst) {
+        let n = remote.link.Wire.recv(peer, remote.link.CONTROL, mut buf, 200)
+        if n < 0 { break }
+        if n == 0 { continue }
+        let msg = buf.view_of()[0..n.to_u64()]
+        if msg[0] == 'F' { want_key.store(true, .SeqCst) }
+        if msg[0] == 'A' && get(msg, 1) is .Some(count) {
+            let now = micros()
+            std.sync.Shared.with_mutex(pace) { mut p => remote.pace.shown(mut p, now, count.to_u64()) }
+        }
+        if msg[0] == 'O' && get(msg, 1) is .Some(fps) && get(msg, 5) is .Some(quality) {
+            std.sync.Shared.with_mutex(pace) { mut p => remote.pace.choose(mut p, fps, quality) }
+        }
+        if msg[0] != 'I' || look_only { continue }
+        let at = 1u64
+        while at + remote.media.EVENT <= msg.len() {
+            if remote.media.read_input(msg[at..at + remote.media.EVENT]) is .Some(i) { remote.media.play(i) }
+            at += remote.media.EVENT
+        }
+    }
+    over.store(true, .SeqCst)
+}
+
+fn show(peer: i64, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Clock }
+{
+    let buf: Vec<u8> = Vec.filled(FRAME_MAX, 0u8)
+    let open = false
+    let polish = 0u64
+    let (rate, fps, quality, wide) = (0u32, 60u32, 0u32, 2560u32)
+    let size = 0i64
+    let next_picture = 0u64
+    let last_settle = micros()
+    let last_open = 0u64
+    while !over.load(.SeqCst) && remote.setup.Sign.stopped() == 0 {
+        let now = micros()
+        if now >= last_settle + 500_000 {
+            let span = now - last_settle
+            last_settle = now
+            let (trip, kbps) = (0u64, 0u64)
+            std.sync.Shared.with_mutex(pace) { mut p =>
+                kbps = p.bytes * 8_000 / span
+                trip = p.last
+                let _ = remote.pace.settle(mut p, now, span)
+            }
+            let made = remote.media.Host.made_us()
+            let _ = remote.link.Wire.send(peer, remote.link.CONTROL,
+                note('T', [trip.to_u32(), made.to_u32(), kbps.to_u32(), (size >> 16).to_u32(), (size & 65535).to_u32()]))
+        }
+        let (want_rate, want_fps, want_quality, want_wide, clear) = (rate, fps, quality, wide, true)
+        std.sync.Shared.with_mutex(pace) { mut p =>
+            want_rate = p.rate
+            want_fps = p.fps
+            want_quality = p.quality
+            want_wide = remote.pace.width(p, wide)
+            clear = remote.pace.may_send(p, now)
+        }
+        if want_rate != rate && open { remote.media.Host.bitrate(want_rate) }
+        rate = want_rate
+        // A new size needs a fresh start, so only a choice made by hand is instant.
+        let by_hand = want_fps != fps || want_quality != quality
+        if by_hand || (want_wide != wide && now > last_open + 10_000_000) {
+            fps = want_fps
+            quality = want_quality
+            wide = want_wide
+            if open { remote.media.Host.close() }
+            open = false
+        }
+        if !open {
+            // Also lost at the sign-in screen, a UAC prompt or a new resolution.
+            size = remote.media.Host.open(rate, 1, wide, fps)
+            open = size > 0
+            last_open = micros()
+            want_key.store(true, .SeqCst)
+            if !open {
+                std.sys.Clock.sleep(std.time.millis(250))
+                if remote.link.Wire.video_ready(peer) < 0 { break }
+                continue
+            }
+        }
+        let ready = remote.link.Wire.video_ready(peer)
+        if ready < 0 { break }
+        if ready == 0 || !clear || now + 1_000 < next_picture {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        let key = want_key.swap(false, .SeqCst)
+        let n = remote.media.Host.frame(mut buf, if polish > 0 { 60 } else { 100 }, if key { 1 } else { 0 }, 0)
+        if n < 0 {
+            remote.media.Host.close()
+            open = false
+            continue
+        }
+        if n == 0 && polish > 0 {
+            polish -= 1
+            n = remote.media.Host.frame(mut buf, 0, 0, 1)
+        } else if n > 0 {
+            polish = POLISH
+        }
+        if n <= 0 {
+            if key { want_key.store(true, .SeqCst) }
+            continue
+        }
+        let at = micros()
+        // Keeps a steady beat, without rushing to catch up after a pause.
+        next_picture = if next_picture + 100_000 < at { at } else { next_picture } + 1_000_000 / fps.to_u64()
+        std.sync.Shared.with_mutex(pace) { mut p => remote.pace.sent(mut p, at, n.to_u64()) }
+        let sent = remote.link.Wire.send(peer, remote.link.VIDEO, buf.view_of()[0..n.to_u64()])
+        if sent < 0 { break }
+        // A skipped picture would garble the ones after it, so start afresh.
+        if sent == 0 { want_key.store(true, .SeqCst) }
+    }
+    remote.media.Host.close()
+}
+
+@derive(Copy)
+pub enum Ended { ClosedHere, StoppedThere, Refused, Busy, Unreachable, NoWindow }
+
+/// Controls a saved PC in its own window until that window is closed. When the
+/// connection drops, the window stays and it keeps trying to get back.
+pub fn control(node: i64, host_id: [u8; 32], name: str, dir: str) -> Ended
+    needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+{
+    let peer = call(node, host_id) catch { e => return e }
+    if remote.media.Viewer.open(std.bytes.of_str(name)) != 1 {
+        remote.link.Wire.close(peer)
+        return Ended.NoWindow
+    }
+    defer remote.media.Viewer.close()
+    let p = remote.prefs.load(dir)
+    remote.media.Viewer.choose(p.fps, p.quality, if p.numbers { 1 } else { 0 })
+    while true {
+        let end = watch(peer)
+        remote.prefs.save(dir, remote.prefs.with_chosen(remote.prefs.load(dir), remote.media.Viewer.chosen()))
+        remote.link.Wire.close(peer)
+        if end is .Some(e) { return e }
+        let back = false
+        while !back {
+            if window_gone() { return Ended.ClosedHere }
+            let again = try call(node, host_id)
+            match again {
+                .Ok(p) => {
+                    peer = p
+                    back = true
+                }
+                .Err(.Refused) => { return Ended.Refused }
+                .Err(_) => std.sys.Clock.sleep(std.time.millis(500))
+            }
+        }
+    }
+    Ended.ClosedHere
+}
+
+fn window_gone() -> bool needs { remote.media.Viewer } {
+    let scrap: [u8; 64] = [0; 64]
+    remote.media.Viewer.input(mut scrap, 0) < 0
+}
+
+fn call(node: i64, host_id: [u8; 32]) -> i64 needs { remote.link.Wire } fails { Ended } {
+    let peer = remote.link.Wire.connect(node, host_id, 8000)
+    if peer <= 0 { fail Ended.Unreachable }
+    remote.engine.say(peer, remote.link.pack_hello(remote.link.Hello.Control))
+    match remote.engine.answer(peer, 5000) {
+        .Some(.Ready { .. }) => { return peer }
+        .Some(.Busy { .. }) => {
+            remote.link.Wire.close(peer)
+            fail Ended.Busy
+        }
+        .Some(_) => {
+            remote.link.Wire.close(peer)
+            fail Ended.Refused
+        }
+        .None => {
+            remote.link.Wire.close(peer)
+            fail Ended.Unreachable
+        }
+    }
+}
+
+/// Returns why it ended, or nothing when the line dropped.
+fn watch(peer: i64) -> Option<Ended> needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock, std.tasks.Tasks } {
+    let over = std.sync.Atomic.new(false)
+    let closed = std.sync.Atomic.new(false)
+    let stopped = std.sync.Atomic.new(false)
+    scope {
+        let hands = fork { send_input(peer, over, closed, stopped) }
+        let count = 0u32
+        let buf: Vec<u8> = Vec.filled(FRAME_MAX, 0u8)
+        while !over.load(.SeqCst) {
+            let n = remote.link.Wire.recv(peer, remote.link.VIDEO, mut buf, 200)
+            if n < 0 { break }
+            if n == 0 { continue }
+            let r = remote.media.Viewer.frame(buf.view_of()[0..n.to_u64()])
+            count += 1
+            let _ = remote.link.Wire.send(peer, remote.link.CONTROL, note('A', [count]))
+            if r == -2 { closed.store(true, .SeqCst) }
+            if r == -2 { break }
+            if r == -1 { let _ = remote.link.Wire.send(peer, remote.link.CONTROL, b"F") }
+        }
+        over.store(true, .SeqCst)
+        hands.join_ok()
+    }
+    if closed.load(.SeqCst) { return .Some(Ended.ClosedHere) }
+    if stopped.load(.SeqCst) { return .Some(Ended.StoppedThere) }
+    .None
+}
+
+fn send_input(peer: i64, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock }
+{
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let told = -1i64
+    let (last, shown) = (micros(), remote.media.Viewer.shown())
+    let fps = 0u64
+    // Trip and picture time in microseconds, kbit/s, width, height.
+    let t: [u32; 5] = [0; 5]
+    while !over.load(.SeqCst) {
+        let word: [u8; 64] = [0; 64]
+        let got = remote.link.Wire.recv(peer, remote.link.CONTROL, mut word, 0)
+        if got > 0 && word[0] == 'S' {
+            stopped.store(true, .SeqCst)
+            break
+        }
+        if got == 21 && word[0] == 'T' {
+            for i in 0u64..5 { t[i] = get(word, 1 + i * 4) ?? 0 }
+        }
+        let chosen = remote.media.Viewer.chosen() % 65536
+        if chosen != told {
+            told = chosen
+            let _ = remote.link.Wire.send(peer, remote.link.CONTROL, note('O', [(chosen % 256).to_u32(), (chosen / 256).to_u32()]))
+        }
+        let now = micros()
+        if now >= last + 500_000 {
+            let count = remote.media.Viewer.shown()
+            fps = ((count - shown).to_u64() * 1_000_000 + 500_000) / (now - last)
+            last = now
+            shown = count
+            let info = remote.link.Wire.info(peer)
+            let ping = if info > 0 { (info & 4294967295).to_u32() } else { 0 }
+            // The trip includes the way back of the confirmation; take that off.
+            let trip = if t[0] > ping / 2 { t[0] - ping / 2 } else { t[0] }
+            let delay = if t[0] == 0 { 0 } else { (trip + t[1] + 500) / 1000 }
+            remote.media.Viewer.numbers(fps.to_u32(), delay, (ping + 500) / 1000, if info >= 4294967296 { 1 } else { 0 }, t[2], t[3], t[4])
+        }
+        let n = remote.media.Viewer.input(mut buf, 100)
+        if n < 0 {
+            closed.store(true, .SeqCst)
+            break
+        }
+        if n == 0 { continue }
+        let msg: Vec<u8> = b"I"
+        for i in 0u64..n.to_u64() { msg.push(buf[i]) }
+        if remote.link.Wire.send(peer, remote.link.CONTROL, msg) < 0 { break }
+    }
+    over.store(true, .SeqCst)
+}
+
+test "numbers survive the trip, and short messages are dropped" {
+    let n = note('T', [1, 70_000, 4_000_000_000])
+    assert n.len() == 13 && get(n, 1) == .Some(1) && get(n, 5) == .Some(70_000) && get(n, 9) == .Some(4_000_000_000)
+    assert get(n, 10) is .None
+    assert get(b"A", 1) is .None
+}
+
+/// The always-running side. One worker answers every call at once, the other
+/// runs the single live session, so "in use" is answered during a session too.
+pub fn serve(dir: str, node: i64, name: str, look_only: bool)
+    needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let guest = std.sync.Atomic.new(0i64)
+    scope {
+        let front = fork {
+            while true { greet(dir, node, name, guest) }
+        }
+        while true {
+            let peer = guest.load(.SeqCst)
+            if peer == 0 {
+                std.sys.Clock.sleep(std.time.millis(20))
+                continue
+            }
+            share(peer, look_only)
+            remote.link.Wire.close(peer)
+            guest.store(0, .SeqCst)
+        }
+        front.join_ok()
+    }
+}
+
+/// Answers one caller. The saved list is read again for every call, so a
+/// removed PC is refused at once.
+fn greet(dir: str, node: i64, name: str, guest: std.sync.Atomic<i64>)
+    needs { remote.link.Wire, std.sys.Fs, std.sys.Clock }
+{
+    let who: [u8; 32] = [0; 32]
+    let peer = remote.link.Wire.accept(node, mut who, 1000)
+    if peer < 0 { std.sys.Clock.sleep(std.time.millis(200)) }
+    if peer <= 0 { return }
+    let saved = remote.engine.load_saved(dir) catch { _ => [] }
+    let verdict = remote.trust.admit(saved, remote.trust.hex(who), guest.load(.SeqCst) != 0)
+    let hello: Option<remote.link.Hello> = if verdict == remote.trust.Verdict.Unknown { .None } else { remote.engine.hear(peer, 3000) }
+    let reply = match verdict {
+        .Unknown => remote.link.Reply.Refused
+        .Busy => remote.link.Reply.Busy { name: name.clone() }
+        .Allow => remote.link.Reply.Ready { name: name.clone() }
+    }
+    remote.engine.say(peer, remote.link.pack_reply(reply))
+    if verdict == remote.trust.Verdict.Allow && hello is .Some(.Control) {
+        guest.store(peer, .SeqCst)
+        return
+    }
+    // Gives the answer time to arrive; the caller hangs up first.
+    let _ = remote.engine.answer(peer, 1000)
+    remote.link.Wire.close(peer)
+}

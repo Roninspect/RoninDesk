@@ -1,0 +1,161 @@
+namespace remote.trust
+
+/// A PC that completed pairing. Both IDs are public keys the network layer
+/// checks, written as 64 hex digits.
+@derive(Eq)
+pub struct SavedPc {
+    /// Answers calls: the one to connect to.
+    host_id: str
+    /// Makes calls: the one to let in.
+    viewer_id: str
+    name: str
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { Allow, Unknown, Busy }
+
+/// Whether an incoming caller may see and control this PC.
+pub fn admit(saved: Vec<SavedPc>, caller: str, in_session: bool) -> Verdict {
+    for pc in saved {
+        if pc.viewer_id == caller {
+            return if in_session { Verdict.Busy } else { Verdict.Allow }
+        }
+    }
+    Verdict.Unknown
+}
+
+/// Adds a PC. Pairing the same PC again replaces its old entry.
+pub fn remember(mut saved: Vec<SavedPc>, move pc: SavedPc) {
+    forget(mut saved, pc.host_id)
+    saved.push(move pc)
+}
+
+pub fn forget(mut saved: Vec<SavedPc>, host_id: str) {
+    saved.retain { pc => pc.host_id != host_id }
+}
+
+/// One line per PC: host ID, viewer ID, then the name.
+pub fn to_text(saved: Vec<SavedPc>) -> str {
+    let out = ""
+    for pc in saved {
+        out.push("${pc.host_id} ${pc.viewer_id} ${one_line(pc.name)}\n")
+    }
+    out
+}
+
+pub fn one_line(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c >= 32 && c != 127 { out.push_char(c) }
+    }
+    out
+}
+
+/// A damaged line is skipped, so it can never turn into a trusted PC.
+pub fn from_text(text: str) -> Vec<SavedPc> {
+    let out: Vec<SavedPc> = []
+    for line in text.lines() {
+        if line.len() < 130 { continue }
+        let raw = std.bytes.of_str(line)
+        if raw[64] != ' ' || raw[129] != ' ' { continue }
+        if !is_id(raw.view_of()[0..64]) || !is_id(raw.view_of()[65..129]) { continue }
+        remember(mut out, SavedPc {
+            host_id: line[0..64].clone()
+            viewer_id: line[65..129].clone()
+            name: line[130..].clone()
+        })
+    }
+    out
+}
+
+fn is_id(b: [u8]) -> bool {
+    for c in b {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    b.len() == 64
+}
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+pub fn hex(id: [u8]) -> str {
+    let out = ""
+    for b in id {
+        out.push_char(std.text.Char(HEX[b >> 4].to_u32()))
+        out.push_char(std.text.Char(HEX[b & 15].to_u32()))
+    }
+    out
+}
+
+const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const C: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+const D: str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+priv fn pc(h: str, v: str, name: str) -> SavedPc {
+    SavedPc { host_id: h.clone(), viewer_id: v.clone(), name: name.clone() }
+}
+
+test "only a saved PC gets in, one at a time" {
+    let saved: Vec<SavedPc> = []
+    assert admit(saved, B, false) == Verdict.Unknown
+    remember(mut saved, pc(A, B, "Office"))
+    assert admit(saved, B, false) == Verdict.Allow
+    assert admit(saved, B, true) == Verdict.Busy
+    assert admit(saved, C, false) == Verdict.Unknown
+    assert admit(saved, C, true) == Verdict.Unknown
+    assert admit(saved, "", false) == Verdict.Unknown
+}
+
+test "a host key can never be used to control" {
+    let saved: Vec<SavedPc> = []
+    remember(mut saved, pc(A, B, "Office"))
+    assert admit(saved, A, false) == Verdict.Unknown
+}
+
+test "a removed PC is refused straight away" {
+    let saved: Vec<SavedPc> = []
+    remember(mut saved, pc(A, B, "Office"))
+    remember(mut saved, pc(C, D, "Home"))
+    forget(mut saved, A)
+    assert admit(saved, B, false) == Verdict.Unknown
+    assert admit(saved, D, false) == Verdict.Allow
+}
+
+test "pairing again replaces the old key" {
+    let saved: Vec<SavedPc> = []
+    remember(mut saved, pc(A, B, "Office"))
+    remember(mut saved, pc(A, C, "Office"))
+    assert saved.len() == 1
+    assert admit(saved, B, false) == Verdict.Unknown
+    assert admit(saved, C, false) == Verdict.Allow
+}
+
+test "the saved list survives a restart, and damage adds nobody" {
+    let saved: Vec<SavedPc> = []
+    remember(mut saved, pc(A, B, "Office PC\nbbb"))
+    remember(mut saved, pc(C, D, "Home"))
+    let back = from_text(to_text(saved))
+    assert back.len() == 2
+    assert back[0].name == "Office PCbbb" && back[1].viewer_id == D
+    assert from_text("hello\n\n$A\n$A $B\n$A ${B}xName\nzz$A $B Name\n").len() == 0
+}
+
+test "ids are written as hex" {
+    let raw: Vec<u8> = b"\x00\x0f\xa5\xff"
+    assert hex(raw) == "000fa5ff"
+}
+
+/// The 32 raw bytes of a saved ID, or `None` when it is not one.
+pub fn unhex(id: str) -> Option<[u8; 32]> {
+    let raw: Vec<u8> = []
+    if (try raw.push_hex_decoded(id)) is .Err(_) || raw.len() != 32 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = raw[i] }
+    .Some(out)
+}
+
+test "a saved id turns back into the same bytes" {
+    assert match unhex(A) { .Some(b) => hex(b) == A, .None => false }
+    assert unhex("aa") is .None
+    assert unhex("zz$A") is .None
+}

@@ -1,0 +1,55 @@
+namespace remote.prefs
+
+/// Small choices kept in `settings.txt`, one per line.
+@derive(Copy, Eq)
+pub struct Prefs {
+    sign_in: bool = true
+    numbers: bool = true
+    fps: u32 = 60
+    quality: u32 = 0
+}
+
+pub fn to_text(p: Prefs) -> str {
+    let on = if p.sign_in { "yes" } else { "no" }
+    let show = if p.numbers { "yes" } else { "no" }
+    "sign_in $on\nnumbers $show\nfps ${p.fps}\nquality ${p.quality}\n"
+}
+
+/// Anything unknown or damaged keeps its usual value.
+pub fn from_text(text: str) -> Prefs {
+    let p = Prefs {}
+    for line in text.lines() {
+        if line == "sign_in no" { p.sign_in = false }
+        if line == "numbers no" { p.numbers = false }
+        if line == "fps 30" { p.fps = 30 }
+        if line == "quality 1" { p.quality = 1 }
+        if line == "quality 2" { p.quality = 2 }
+    }
+    p
+}
+
+pub fn load(dir: str) -> Prefs needs { std.sys.Fs } {
+    let t: Option<str> = try std.sys.Fs.read_text("$dir/settings.txt")
+    match t {
+        .Some(text) => from_text(text)
+        .None => Prefs {}
+    }
+}
+
+pub fn save(dir: str, p: Prefs) needs { std.sys.Fs } {
+    let _r: Option<()> = try std.sys.Fs.write("$dir/settings.txt", std.bytes.of_str(to_text(p)))
+}
+
+/// The screen window reports its choices as one number.
+pub fn with_chosen(p: Prefs, n: i64) -> Prefs {
+    if n < 0 { return p }
+    let q = (n / 256) % 256
+    Prefs { fps: if n % 256 == 30 { 30 } else { 60 }, quality: if q > 2 { 0 } else { q.to_u32() }, numbers: n >= 65536, ..p }
+}
+
+test "choices survive a restart, and damage falls back" {
+    let p = Prefs { sign_in: false, numbers: false, fps: 30, quality: 2 }
+    assert from_text(to_text(p)) == p
+    assert from_text("fps 9000\nquality x\n\0\0") == Prefs {}
+    assert with_chosen(p, 65536 + 256 + 60) == Prefs { sign_in: false, numbers: true, fps: 60, quality: 1 }
+}

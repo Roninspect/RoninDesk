@@ -1,0 +1,270 @@
+namespace remote.desk
+
+/// What the window asks the background worker to do.
+@derive(Eq)
+pub enum Job { Nothing, Connect { host_id: str }, ShowCode, EnterCode { typed: str }, Remove { host_id: str }, Auto { host_id: str, on: bool }, Share { on: bool }, SignIn { on: bool } }
+
+@derive(Eq)
+pub enum Phase { Resting, Controlling { name: str }, ShowingCode { code: str }, Pairing, Asking, Good { text: str }, Bad { text: str } }
+
+@derive(Eq)
+pub enum Light { Checking, Online, InUse, Offline, NotPaired }
+
+@derive(Eq)
+pub struct Row {
+    host_id: str
+    name: str
+    light: Light
+    auto: bool = false
+}
+
+/// Shared between the window and the worker.
+pub struct Board {
+    job: Job
+    phase: Phase
+    rows: Vec<Row>
+    /// 0 off, 1 running, 2 set up but not running.
+    shared: i64 = 0
+    sign_in: bool = false
+    /// The window is shut and only the tray icon is there.
+    away: bool = false
+    cancel: bool = false
+    quit: bool = false
+}
+
+pub fn blank() -> Board {
+    Board { job: Job.Nothing, phase: Phase.Resting, rows: [] }
+}
+
+pub fn light_word(l: Light) -> str {
+    match l {
+        .Checking => "Checking"
+        .Online => "Online"
+        .InUse => "In use"
+        .Offline => "Offline"
+        .NotPaired => "Pair again"
+    }
+}
+
+/// Keeps each PC's last known light, so the list never flickers.
+pub fn refresh_rows(old: Vec<Row>, saved: Vec<remote.trust.SavedPc>, auto: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for pc in saved {
+        let light = Light.Checking
+        for r in old {
+            if r.host_id == pc.host_id { light = r.light.clone() }
+        }
+        out.push(Row { host_id: pc.host_id.clone(), name: pc.name.clone(), light: move light, auto: pc.host_id == auto })
+    }
+    out
+}
+
+fn set_phase(board: std.sync.Shared<std.sync.Mutex<Board>>, move p: Phase) {
+    std.sync.Shared.with_mutex(board) { mut b => b.phase = p.clone() }
+}
+
+/// Runs until the window closes: does what it asks, and in between keeps
+/// checking which PCs are on.
+pub fn work(board: std.sync.Shared<std.sync.Mutex<Board>>, dir: str, name: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.setup.System, std.tasks.Tasks }
+    fails { remote.engine.Problem }
+{
+    let keys = remote.engine.load_keys(dir)?
+    let (node, _) = remote.engine.open(keys.viewer)?
+    let next_check = 0u64
+    // Connecting by itself happens once per start, so closing the screen stays closed.
+    let may_auto = true
+    let began = std.sys.Clock.now() / 1_000_000
+    let was_away = false
+    while true {
+        let job = Job.Nothing
+        let quit = false
+        let away = false
+        std.sync.Shared.with_mutex(board) { mut b =>
+            job = b.job.clone()
+            quit = b.quit
+            away = b.away
+            b.job = Job.Nothing
+        }
+        if quit { break }
+        if was_away && !away { next_check = 0 }
+        was_away = away
+        match job {
+            .Nothing => ()
+            .Connect { host_id } => {
+                may_auto = false
+                connect(board, node, dir, host_id)?
+                next_check = 0
+            }
+            .ShowCode => {
+                let r = try show_code(board, dir, name, keys)
+                finish(board, r)
+                next_check = 0
+            }
+            .EnterCode { typed } => {
+                set_phase(board, Phase.Pairing)
+                // The viewer key is busy on this node, so pairing borrows it.
+                remote.link.Wire.stop(node)
+                let r = try enter_code(typed, dir, name, keys)
+                node = remote.engine.open(keys.viewer)?.0
+                finish(board, r)
+                next_check = 0
+            }
+            .Remove { host_id } => {
+                let saved = remote.engine.load_saved(dir)?
+                remote.trust.forget(mut saved, host_id)
+                remote.engine.store_saved(dir, saved)?
+                next_check = 0
+            }
+            .Auto { host_id, on } => {
+                may_auto = false
+                remote.engine.store_auto(dir, if on { host_id } else { "" })?
+                next_check = 0
+            }
+            .Share { on } => {
+                set_phase(board, Phase.Asking)
+                set_phase(board, match remote.setup.System.ask(if on { 1 } else { 0 }) {
+                    1 => Phase.Good { text: if on { "Your other PC can now control this one, even after a restart." } else { "This PC can no longer be controlled." } }
+                    0 => Phase.Resting
+                    _ => Phase.Bad { text: "Windows did not allow the change." }
+                })
+                next_check = 0
+            }
+            .SignIn { on } => {
+                remote.prefs.save(dir, remote.prefs.Prefs { sign_in: on, ..remote.prefs.load(dir) })
+                next_check = 0
+            }
+        }
+        let now = std.sys.Clock.now() / 1_000_000
+        if now >= next_check {
+            let shared = remote.setup.System.state()
+            let sign_in = remote.prefs.load(dir).sign_in
+            std.sync.Shared.with_mutex(board) { mut b =>
+                b.shared = shared
+                b.sign_in = sign_in
+            }
+            check_all(board, node, dir)?
+            // Only right after starting: a screen must not pop up hours later.
+            if std.sys.Clock.now() / 1_000_000 > began + 90_000 { may_auto = false }
+            if may_auto { may_auto = !start_by_itself(board) }
+            next_check = std.sys.Clock.now() / 1_000_000 + if away { 30_000 } else { 10_000 }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    remote.link.Wire.stop(node)
+}
+
+fn finish(board: std.sync.Shared<std.sync.Mutex<Board>>, r: Result<str, remote.engine.Problem>) {
+    match r {
+        .Ok(name) => set_phase(board, Phase.Good { text: "$name is paired." })
+        .Err(p) => set_phase(board, if stopped(board) { Phase.Resting } else { Phase.Bad { text: remote.engine.why(p) } })
+    }
+}
+
+fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool {
+    std.sync.Shared.with_mutex(board) { mut b => b.cancel || b.quit }
+}
+
+fn show_code(board: std.sync.Shared<std.sync.Mutex<Board>>, dir: str, name: str, keys: remote.engine.Keys) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, std.tasks.Tasks }
+    fails { remote.engine.Problem }
+{
+    let code = remote.pairing.new_code() catch { _ => fail remote.engine.Problem.BadCode }
+    set_phase(board, Phase.ShowingCode { code: remote.pairing.pretty(code) })
+    let pc = remote.engine.offer(code, remote.engine.my_card(keys, name)?, remote.pairing.CODE_LIFE_MS, { => stopped(board) })?
+    save(dir, move pc)?
+}
+
+fn enter_code(typed: str, dir: str, name: str, keys: remote.engine.Keys) -> str
+    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire }
+    fails { remote.engine.Problem }
+{
+    let pc = remote.engine.enter(typed, keys, remote.engine.my_card(keys, name)?, 30_000)?
+    save(dir, move pc)?
+}
+
+fn save(dir: str, move pc: remote.trust.SavedPc) -> str needs { std.sys.Fs } fails { remote.engine.Problem } {
+    let name = pc.name.clone()
+    let saved = remote.engine.load_saved(dir)?
+    remote.trust.remember(mut saved, move pc)
+    remote.engine.store_saved(dir, saved)?
+    name
+}
+
+fn check_all(board: std.sync.Shared<std.sync.Mutex<Board>>, node: i64, dir: str)
+    needs { std.sys.Fs, remote.link.Wire }
+    fails { remote.engine.Problem }
+{
+    let saved = remote.engine.load_saved(dir)?
+    let auto = remote.engine.load_auto(dir)?
+    std.sync.Shared.with_mutex(board) { mut b => b.rows = refresh_rows(b.rows, saved, auto) }
+    for pc in saved {
+        // A waiting click goes first.
+        let waiting = std.sync.Shared.with_mutex(board) { mut b => b.quit || b.job != Job.Nothing }
+        if waiting { return }
+        let let_id = remote.trust.unhex(pc.host_id)
+        let light = match let_id {
+            .Some(id) => match remote.engine.presence(node, id, 6000) {
+                .Online { .. } => Light.Online
+                .InUse { .. } => Light.InUse
+                .Offline => Light.Offline
+                .NotPaired => Light.NotPaired
+            }
+            .None => Light.NotPaired
+        }
+        std.sync.Shared.with_mutex(board) { mut b =>
+            for i in 0u64..b.rows.len() {
+                if b.rows[i].host_id == pc.host_id { b.rows[i].light = light.clone() }
+            }
+        }
+    }
+}
+
+test "refreshing keeps known lights, adds new PCs and drops removed ones" {
+    let old: Vec<Row> = [Row { host_id: "a", name: "Old", light: Light.Online }, Row { host_id: "x", name: "Gone", light: Light.Online }]
+    let saved: Vec<remote.trust.SavedPc> = [
+        remote.trust.SavedPc { host_id: "a", viewer_id: "1", name: "Office" },
+        remote.trust.SavedPc { host_id: "b", viewer_id: "2", name: "Home" }
+    ]
+    let now = refresh_rows(old, saved, "b")
+    assert now.len() == 2
+    assert now[0].name == "Office" && now[0].light == Light.Online
+    assert now[1].name == "Home" && now[1].light == Light.Checking && now[1].auto && !now[0].auto
+}
+
+fn connect(board: std.sync.Shared<std.sync.Mutex<Board>>, node: i64, dir: str, host_id: str)
+    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Viewer, std.tasks.Tasks }
+    fails { remote.engine.Problem }
+{
+    for pc in remote.engine.load_saved(dir)? {
+        if pc.host_id != host_id { continue }
+        let .Some(id) = remote.trust.unhex(host_id) else { return }
+        set_phase(board, Phase.Controlling { name: pc.name.clone() })
+        set_phase(board, match remote.session.control(node, id, pc.name, dir) {
+            .ClosedHere => Phase.Resting
+            .StoppedThere => Phase.Good { text: "${pc.name} was stopped from its own screen." }
+            .Refused => Phase.Bad { text: "${pc.name} no longer accepts this PC. Pair them again." }
+            .Busy => Phase.Bad { text: "${pc.name} is already in use." }
+            .Unreachable => Phase.Bad { text: "${pc.name} did not answer." }
+            .NoWindow => Phase.Bad { text: "This PC could not open the screen window." }
+        })
+        return
+    }
+}
+
+/// Queues a connection to the PC marked for it, once it is online.
+pub fn start_by_itself(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool {
+    std.sync.Shared.with_mutex(board) { mut b =>
+        let started = false
+        if b.job == Job.Nothing && b.phase == Phase.Resting {
+            for r in b.rows {
+                if r.auto && r.light == Light.Online && !started {
+                    b.job = Job.Connect { host_id: r.host_id.clone() }
+                    started = true
+                }
+            }
+        }
+        started
+    }
+}
+

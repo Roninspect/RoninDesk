@@ -1,0 +1,463 @@
+namespace remote.window
+
+const TICK_MS: i64 = 200
+/// While the background moves, about 24 pictures a second.
+const MOVE_MS: i64 = 41
+/// The picture slot that holds the background.
+const SLOT: u32 = 1
+const WIDE: f32 = 424.0
+const TALL: f32 = 640.0
+
+pub enum Msg {
+    Tick
+    ShowCode
+    AskCode
+    Typed { change: ui.FieldChange }
+    Pair
+    Back
+    Remove { host_id: str }
+    Connect { host_id: str }
+    Auto { host_id: str, on: bool }
+    Share { on: bool }
+    SignIn { on: bool }
+    Copy
+    Paste
+    Shut
+    Nothing
+}
+
+/// What the window shows. Copied from the board on every tick.
+pub struct Screen {
+    name: str
+    phase: remote.desk.Phase = remote.desk.Phase.Resting
+    rows: Vec<remote.desk.Row> = []
+    shared: i64 = 0
+    sign_in: bool = true
+    asking: bool = false
+    code: ui.TextField = ui.TextField { value: "" }
+    /// The PC whose Remove button was pressed once and waits for a second press.
+    removing: str = ""
+    /// False while the app only lives next to the clock.
+    open: bool = true
+    /// The window is being used, so the background moves.
+    moving: bool = true
+    copy: bool = false
+    paste: bool = false
+    /// Ticks left to show that the code was copied.
+    copied: i64 = 0
+}
+
+fn typed(move change: ui.FieldChange) -> Msg { Msg.Typed { change: move change } }
+
+fn ink(rgb: u32) -> ui.Color { remote.dither.color(rgb) }
+
+fn words<M>(mut v: ui.View<M>, key: str, text: str, size: f32, face: u8, rgb: u32) {
+    let st = v.style(ui.Style.plain().with_font(ui.Font.sized(size, face)).with_color(ink(rgb)))
+    v.text(key, text, st)
+}
+
+fn mono<M>(mut v: ui.View<M>, key: str, text: str, rgb: u32) { words(mut v, key, text, 11.5, ui.FACE_MONO, rgb) }
+
+fn hairline<M>(mut v: ui.View<M>, key: str) {
+    let st = v.style(ui.Style.plain().with_bg(ink(remote.dither.LINE)).with_corners(.Sharp))
+    v.col(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st }) { mut v => v.decorative() }
+}
+
+/// A flat square-cornered button.
+fn slab(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, size: f32, back: u32, front: u32, move msg: Msg) {
+    let bg = ink(back)
+    let paper = ink(remote.dither.PAPER)
+    let st = v.style(ui.Style.plain().with_bg(bg).with_color(ink(front)).with_font(ui.Font.aligned(size, ui.FACE_SEMIBOLD, .Center))
+        .with_corners(.Sharp).with_pad_xy(8.0, (h - size * 1.36) / 2.0)
+        .with_hover_bg(ui.Color.mix_srgb(bg, paper, 0.16)).with_pressed_bg(ui.Color.mix_srgb(bg, paper, 0.3)))
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+}
+
+/// A label with On and Off next to it, and a thin line below.
+fn setting(mut v: ui.View<Msg>, key: str, label: str, on: bool, move turn_on: Msg, move turn_off: Msg) {
+    v.col(key, ui.Box {}) { mut v =>
+        v.row("r", ui.Box { h: .Fixed { pt: 43.0 }, gap: 2.0, align: .Center }) { mut v =>
+            mono(mut v, "l", label, remote.dither.QUIET)
+            v.spacer("s", .Fill, .Hug)
+            half(mut v, "on", "On", on, move turn_on)
+            half(mut v, "off", "Off", !on, move turn_off)
+        }
+        hairline(mut v, "h")
+    }
+}
+
+fn half(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
+    slab(mut v, key, label, .Fixed { pt: 46.0 }, 26.0, 11.5,
+        if !chosen { remote.dither.INK } else if key == "on" { remote.dither.CYAN } else { remote.dither.LINE },
+        if !chosen { remote.dither.QUIET } else if key == "on" { remote.dither.INK } else { remote.dither.PAPER }, move msg)
+}
+
+fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    v.col(key, ui.Box {}) { mut v =>
+        v.row("r", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center }) { mut v =>
+            mono(mut v, "l", label, remote.dither.QUIET)
+            v.spacer("s", .Fill, .Hug)
+            mono(mut v, "v", value, remote.dither.PAPER)
+        }
+        hairline(mut v, "h")
+    }
+}
+
+/// The big title and the line under it.
+pub fn headline(s: Screen) -> (str, str) {
+    match s.phase {
+        .ShowingCode { .. } => { return ("Pair", "Type this code on your other PC.") }
+        .Pairing => { return ("Pairing", "This can take up to 30 seconds.") }
+        .Asking => { return ("One moment", "Choose Yes when Windows asks.") }
+        .Controlling { name } => { return (name.clone(), "You are controlling it now.") }
+        _ => ()
+    }
+    if s.asking { return ("Pair", "Type the code from your other PC.") }
+    if s.rows.len() == 0 { return ("RoninDesk", "Pair your two PCs once to begin.") }
+    if s.rows.len() > 1 { return ("My PCs", "Pick the one to control.") }
+    (s.rows[0].name.clone(), light_line(s.rows[0].light))
+}
+
+fn light_line(l: remote.desk.Light) -> str {
+    match l {
+        .Checking => "Looking for it..."
+        .Online => "Online and ready."
+        .InUse => "Online, but already in use."
+        .Offline => "Offline. It may be off or asleep."
+        .NotPaired => "It no longer knows this PC. Pair again."
+    }
+}
+
+fn connected(s: Screen) -> bool { s.phase is .Controlling { .. } }
+
+pub fn draw(s: Screen, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style.plain().with_bg(ink(remote.dither.INK)).with_corners(.Sharp))
+    v.stack("all", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
+        if ui.ExternalSlot.new(SLOT) is .Some(slot) { v.image("dither", ui.Size { w: WIDE, h: TALL }, ui.ImageId.external(slot)) }
+        // Two PCs always fit. A longer list scrolls.
+        if s.rows.len() > 2 {
+            v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                head(s, mut v)
+                v.spacer("gap", .Fill, .Fixed { pt: 24.0 })
+                body(s, mut v)
+            }
+        } else {
+            v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                head(s, mut v)
+                v.spacer("gap", .Fill, .Fill)
+                body(s, mut v)
+            }
+        }
+    }
+}
+
+fn head(s: Screen, mut v: ui.View<Msg>) {
+    v.col("top", ui.Box { gap: 6.0, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 0.0 } }) { mut v =>
+        v.row("tags", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            remote.dither.logo(mut v, 3.2)
+            mono(mut v, "b", s.name, remote.dither.QUIET)
+        }
+        let (title, under) = headline(s)
+        words(mut v, "title", title, if title.len() > 13 { 27.0 } else { 40.0 }, ui.FACE_SEMIBOLD, remote.dither.PAPER)
+        words(mut v, "under", under, 15.0, ui.FACE_REGULAR, remote.dither.PAPER)
+    }
+}
+
+/// The solid panel at the bottom, with the moving background around it.
+fn body(s: Screen, mut v: ui.View<Msg>) {
+    if s.phase is .Pairing || s.phase is .Asking { return }
+    let back = v.style(ui.Style.plain().with_bg(ink(remote.dither.INK)).with_corners(.Sharp))
+    v.col("edge", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.col("body", ui.Box { gap: 12.0, pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 }, style: back }) { mut v =>
+            note(mut v, s.phase)
+            main_part(s, mut v)
+        }
+    }
+}
+
+
+fn note(mut v: ui.View<Msg>, phase: remote.desk.Phase) {
+    let (text, rgb) = match phase {
+        .Good { text } => (text.clone(), remote.dither.CYAN)
+        .Bad { text } => (text.clone(), remote.dither.PINK)
+        _ => { return }
+    }
+    v.row("note", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style.plain().with_bg(ink(rgb)).with_corners(.Sharp))
+        v.col("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st }) { mut v => v.decorative() }
+        words(mut v, "t", text, 13.0, ui.FACE_REGULAR, remote.dither.PAPER)
+    }
+}
+
+fn main_part(s: Screen, mut v: ui.View<Msg>) {
+    match s.phase {
+        .ShowingCode { code } => {
+            words(mut v, "code", code, 30.0, ui.FACE_MONO, remote.dither.PAPER)
+            mono(mut v, "once", "Works once, for 10 minutes", remote.dither.QUIET)
+            v.row("go", ui.Box { gap: 8.0 }) { mut v =>
+                slab(mut v, "copy", if s.copied > 0 { "Copied" } else { "Copy code" }, .Fill, 46.0, 15.0, remote.dither.CYAN, remote.dither.INK, Msg.Copy)
+                slab(mut v, "back", "Cancel", .Fixed { pt: 100.0 }, 46.0, 14.0, remote.dither.LINE, remote.dither.PAPER, Msg.Back)
+            }
+            return
+        }
+        .Pairing => { return }
+        .Asking => { return }
+        _ => ()
+    }
+    if s.asking {
+        ui.kit.field(mut v, "code", "Code", s.code, .Dark, typed)
+        v.row("go", ui.Box { gap: 8.0 }) { mut v =>
+            slab(mut v, "paste", "Paste", .Fill, 42.0, 14.0, if s.code.value.len() == 0 { remote.dither.CYAN } else { remote.dither.LINE }, if s.code.value.len() == 0 { remote.dither.INK } else { remote.dither.PAPER }, Msg.Paste)
+            slab(mut v, "pair", "Pair", .Fill, 42.0, 14.0, if s.code.value.len() == 0 { remote.dither.LINE } else { remote.dither.CYAN }, if s.code.value.len() == 0 { remote.dither.PAPER } else { remote.dither.INK }, Msg.Pair)
+            slab(mut v, "back", "Cancel", .Fill, 42.0, 14.0, remote.dither.LINE, remote.dither.PAPER, Msg.Back)
+        }
+        return
+    }
+    let live = s.phase is .Controlling { .. }
+    for i in 0u64..s.rows.len() {
+        v.col_at("pc", i, ui.Box { gap: 8.0 }) { mut v => pc_part(mut v, s, i, live) }
+    }
+    if s.rows.len() == 0 { pair_buttons(mut v, true) }
+    v.col("settings", ui.Box {}) { mut v =>
+        if s.rows.len() == 1 {
+            let r = s.rows[0]
+            setting(mut v, "auto", "Connect by itself", r.auto,
+                Msg.Auto { host_id: r.host_id.clone(), on: true }, Msg.Auto { host_id: r.host_id.clone(), on: false })
+        }
+        setting(mut v, "share", "Let my other PC in", s.shared != 0,
+            if s.shared == 0 { Msg.Share { on: true } } else { Msg.Nothing }, if s.shared == 0 { Msg.Nothing } else { Msg.Share { on: false } })
+        setting(mut v, "sign", "Start with Windows", s.sign_in, Msg.SignIn { on: true }, Msg.SignIn { on: false })
+    }
+    if s.shared == 2 { mono(mut v, "w", "Let in is set up but stopped. Turn it off, then on.", remote.dither.PINK) }
+    if s.rows.len() > 0 && !live { pair_buttons(mut v, false) }
+}
+
+fn pc_part(mut v: ui.View<Msg>, s: Screen, i: u64, live: bool) {
+    let r = s.rows[i]
+    let sure = s.removing == r.host_id
+    if s.rows.len() > 1 { fact(mut v, "name", r.name, remote.desk.light_word(r.light)) }
+    if live { mono(mut v, "how", "F11 is full screen. Options are at the top of it.", remote.dither.QUIET) }
+    if live { return }
+    v.row("go", ui.Box { gap: 8.0 }) { mut v =>
+        if r.light == remote.desk.Light.Online {
+            slab(mut v, "connect", "Connect", .Fill, 46.0, 15.0, remote.dither.CYAN, remote.dither.INK, Msg.Connect { host_id: r.host_id.clone() })
+        } else {
+            slab(mut v, "connect", remote.desk.light_word(r.light), .Fill, 46.0, 15.0, remote.dither.LINE, remote.dither.QUIET, Msg.Nothing)
+        }
+        slab(mut v, "remove", if sure { "Really remove?" } else { "Remove" }, .Fixed { pt: if sure { 136.0 } else { 88.0 } }, 46.0, 13.0,
+            if sure { remote.dither.PINK } else { remote.dither.LINE }, remote.dither.PAPER, Msg.Remove { host_id: r.host_id.clone() })
+    }
+}
+
+fn pair_buttons(mut v: ui.View<Msg>, first: bool) {
+    let back = if first { remote.dither.BLUE } else { remote.dither.LINE }
+    v.row("pairing", ui.Box { gap: 8.0 }) { mut v =>
+        slab(mut v, "show", "Show a code", .Fill, 38.0, 13.0, back, remote.dither.PAPER, Msg.ShowCode)
+        slab(mut v, "ask", "Enter a code", .Fill, 38.0, 13.0, back, remote.dither.PAPER, Msg.AskCode)
+    }
+}
+
+/// Applies a click or key press and returns what the worker should do.
+pub fn update(mut s: Screen, move msg: Msg) -> remote.desk.Job {
+    if !(msg is .Remove { .. }) && !(msg is .Tick) { s.removing = "" }
+    match move msg {
+        .Tick => remote.desk.Job.Nothing
+        .Nothing => remote.desk.Job.Nothing
+        .Copy => {
+            s.copy = true
+            remote.desk.Job.Nothing
+        }
+        .Paste => {
+            s.paste = true
+            remote.desk.Job.Nothing
+        }
+        .Shut => {
+            s.open = false
+            remote.desk.Job.Nothing
+        }
+        .Connect { host_id } => remote.desk.Job.Connect { host_id: move host_id }
+        .ShowCode => remote.desk.Job.ShowCode
+        .Auto { host_id, on } => remote.desk.Job.Auto { host_id: move host_id, on }
+        .Share { on } => remote.desk.Job.Share { on }
+        .SignIn { on } => remote.desk.Job.SignIn { on }
+        .AskCode => {
+            s.asking = true
+            s.code = ui.TextField { value: "" }
+            s.phase = remote.desk.Phase.Resting
+            remote.desk.Job.Nothing
+        }
+        .Typed { change } => {
+            let _ = s.code.apply_change(change)
+            remote.desk.Job.Nothing
+        }
+        .Pair => {
+            s.asking = false
+            remote.desk.Job.EnterCode { typed: s.code.value.clone() }
+        }
+        .Back => {
+            s.asking = false
+            remote.desk.Job.Nothing
+        }
+        .Remove { host_id } => {
+            if s.removing == host_id {
+                s.removing = ""
+                return remote.desk.Job.Remove { host_id: move host_id }
+            }
+            s.removing = move host_id
+            remote.desk.Job.Nothing
+        }
+    }
+}
+
+/// Hands a click to the worker and copies back what it has to show.
+fn step(board: std.sync.Shared<std.sync.Mutex<remote.desk.Board>>, mut s: Screen, move msg: Msg) {
+    if msg is .Tick && s.copied > 0 { s.copied -= 1 }
+    let back = msg is .Back
+    let clear = msg is .AskCode
+    let job = update(mut s, move msg)
+    std.sync.Shared.with_mutex(board) { mut b =>
+        b.away = !s.open
+        if back { b.cancel = true }
+        if clear { b.phase = remote.desk.Phase.Resting }
+        if job != remote.desk.Job.Nothing {
+            b.cancel = false
+            b.job = job.clone()
+        }
+        s.shared = b.shared
+        s.sign_in = b.sign_in
+        if s.phase != b.phase { s.phase = b.phase.clone() }
+        if s.rows != b.rows { s.rows = b.rows.clone() }
+    }
+}
+
+fn background(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Screen, mut wave: remote.dither.Wave, mut pixels: Vec<u8>, dt: f32)
+    needs { ui.WindowHost, remote.setup.Tray }
+{
+    let m = remote.setup.Tray.mouse()
+    let live = connected(s)
+    let first = pixels.len() == 0
+    s.moving = m % 4 == 2 || remote.dither.changing(wave, live)
+    let size = remote.setup.Tray.size()
+    let (w, h) = ((size % 65536).to_u64(), (size / 65536).to_u64())
+    if m % 4 == 0 || w == 0 || h == 0 || !(s.moving || first) { return }
+    let mouse: Option<(f32, f32)> = if m / 8 % 2 == 1 {
+        .Some(((m / 65536 % 65536).to_f32() * remote.dither.COLS.to_f32() / w.to_f32(), (m / 4294967296).to_f32() * remote.dither.ROWS.to_f32() / h.to_f32()))
+    } else { .None }
+    remote.dither.go_on(mut wave, dt, mouse, m / 4 % 2 == 1, live)
+    remote.dither.paint(mut wave)
+    if pixels.len() != w * h * 4 { pixels = Vec.filled(w * h * 4, 0) }
+    if remote.setup.Tray.fill(mut pixels, wave.cells, remote.dither.COLS.to_u32(), w.to_u32(), h.to_u32()) != 1 { return }
+    let _ = r.with_window(ui.app.MAIN) { mut win =>
+        if ui.ExternalSlot.new(SLOT) is .Some(slot) { let _ = win.upload_external(slot, pixels, w, h, .Bgra8) }
+    }
+    r.invalidate(ui.app.MAIN)
+}
+
+/// Copies the code shown, or puts a copied one in the field.
+fn clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Screen) needs { ui.WindowHost } {
+    if s.copy {
+        s.copy = false
+        if s.phase is .ShowingCode { code } {
+            let done = false
+            let _ = r.with_window(ui.app.MAIN) { mut win => done = win.clipboard_write(code) }
+            if done { s.copied = 48 }
+        }
+    }
+    if s.paste {
+        s.paste = false
+        let got = ""
+        let _ = r.with_window(ui.app.MAIN) { mut win => if win.clipboard_read() is .Some(t) { got = t } }
+        if got.len() > 0 && got.len() < 40 { s.code.set(got.trim()) }
+    }
+}
+
+/// Runs the window and the tray icon until the person picks Quit. Closing the
+/// window only puts the app away next to the clock.
+pub fn show(board: std.sync.Shared<std.sync.Mutex<remote.desk.Board>>, name: str, start_open: bool)
+    needs { ui.WindowHost, remote.setup.Tray }
+{
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let s = Screen { name: name.clone(), open: start_open }
+    let _ = remote.setup.Tray.start()
+    defer remote.setup.Tray.stop()
+    let on = true
+    let raise = false
+    let wave = remote.dither.Wave {}
+    let pixels: Vec<u8> = []
+    let last = r.now_ns()
+    while on {
+        on = r.next(
+            mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "RoninDesk", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.Size { w: WIDE, h: TALL }, visible: s.open, close: .Hide }
+                })
+                sh.on_close(Msg.Shut)
+                sh.every("tick", std.time.millis(if s.moving { MOVE_MS } else { TICK_MS }), Msg.Tick)
+            },
+            { _w, s, mut v => draw(s, mut v) },
+            { mut s, move m, mut _cmds => step(board, mut s, move m) }
+        )
+        remote.setup.Tray.dress()
+        let now = r.now_ns()
+        if s.open && now > last + 25_000_000 {
+            background(mut r, mut s, mut wave, mut pixels, (now - last).to_f32() / 1.0e9)
+            last = now
+        }
+        clipboard(mut r, mut s)
+        if raise {
+            remote.setup.Tray.front()
+            raise = false
+        }
+        let pick = remote.setup.Tray.next()
+        if pick == 1 {
+            s.open = true
+            raise = true
+        }
+        if pick == 2 && s.rows.len() > 0 {
+            std.sync.Shared.with_mutex(board) { mut b => b.job = remote.desk.Job.Connect { host_id: s.rows[0].host_id.clone() } }
+        }
+        if s.rows.len() > 0 {
+            remote.setup.Tray.pc(std.bytes.of_str(s.rows[0].name), if s.rows[0].light == remote.desk.Light.Online { 1 } else { 0 })
+        } else {
+            remote.setup.Tray.pc(b"", 0)
+        }
+        if pick == 3 { r.request_quit() }
+    }
+}
+
+test "removing a PC takes two presses, and another click cancels it" {
+    let s = Screen { name: "Me" }
+    assert update(mut s, Msg.Remove { host_id: "a" }) == remote.desk.Job.Nothing
+    assert update(mut s, Msg.Back) == remote.desk.Job.Nothing
+    assert update(mut s, Msg.Remove { host_id: "a" }) == remote.desk.Job.Nothing
+    assert update(mut s, Msg.Remove { host_id: "b" }) == remote.desk.Job.Nothing
+    assert update(mut s, Msg.Tick) == remote.desk.Job.Nothing
+    assert update(mut s, Msg.Remove { host_id: "b" }) == remote.desk.Job.Remove { host_id: "b" }
+}
+
+test "pressing Pair sends the typed code" {
+    let s = Screen { name: "Me" }
+    let _ = update(mut s, Msg.AskCode)
+    s.code = ui.TextField { value: "abcd" }
+    assert update(mut s, Msg.Pair) == remote.desk.Job.EnterCode { typed: "abcd" }
+    assert !s.asking
+}
+
+
+test "closing the window only puts the app away" {
+    let s = Screen { name: "Me" }
+    let _ = update(mut s, Msg.Shut)
+    assert !s.open
+}
+
+test "the title follows what is going on" {
+    let s = Screen { name: "Me" }
+    assert headline(s).0 == "RoninDesk"
+    s.rows.push(remote.desk.Row { host_id: "a", name: "Office", light: remote.desk.Light.Offline })
+    assert headline(s).0 == "Office"
+    s.asking = true
+    assert headline(s).0 == "Pair"
+}

@@ -1,0 +1,200 @@
+namespace remote.dither
+
+// The moving background: flat inks traded square by square, after an ordered
+// 4 x 4 pattern. Grey while not connected, in colour while connected.
+
+pub const COLS: u64 = 53
+pub const ROWS: u64 = 80
+
+const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+pub const INK: u32 = 0x05070D
+pub const PAPER: u32 = 0xEAF6F6
+pub const QUIET: u32 = 0x8494A0
+pub const LINE: u32 = 0x262E3A
+pub const CYAN: u32 = 0x22C1F1
+pub const BLUE: u32 = 0x0B61CD
+pub const PINK: u32 = 0xE93471
+
+/// The inks of the bands that drift by, in order, and the same in grey.
+const BANDS: [u32; 7] = [0x05070D, 0x22C1F1, 0x0B61CD, 0x05070D, 0xE93471, 0x05070D, 0x05070D]
+const GREYS: [u32; 7] = [0x05070D, 0x46525E, 0x202831, 0x05070D, 0x323C46, 0x05070D, 0x05070D]
+
+/// Where colour starts to spread from, about where the Connect button is.
+const HEART_X: f32 = 22.0
+const HEART_Y: f32 = 50.0
+/// Far enough from there to reach every corner.
+const REACH: f32 = 80.0
+
+pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// What the background is doing. Places are counted in squares.
+pub struct Wave {
+    cells: Vec<u32> = []
+    t: f32 = 0.0
+    x: f32 = 26.0
+    y: f32 = 40.0
+    /// How strongly the mouse stirs it, 0 to 1.
+    stir: f32 = 0.0
+    /// How far the colour has spread, 0 to 1.
+    glow: f32 = 0.0
+    /// The ripple of the last click, and its age in seconds.
+    ring_x: f32 = 0.0
+    ring_y: f32 = 0.0
+    ring: f32 = 99.0
+    held: bool = false
+}
+
+fn toward(from: f32, to: f32, step: f32) -> f32 {
+    if to > from { std.f32.min(to, from + step) } else { std.f32.max(to, from - step) }
+}
+
+/// Moves on by `dt` seconds. `mouse` is where it is, when it is over the window.
+pub fn go_on(mut w: Wave, dt: f32, mouse: Option<(f32, f32)>, held: bool, live: bool) {
+    let dt = std.f32.min(dt, 0.1)
+    w.t += dt
+    w.ring += dt
+    w.glow = toward(w.glow, if live { 1.0 } else { 0.0 }, dt * 0.9)
+    match mouse {
+        .Some((x, y)) => {
+            // It trails a little behind, but starts right under the mouse.
+            let k = if w.stir < 0.02 { 1.0 } else { std.f32.min(1.0, dt * 11.0) }
+            w.x += (x - w.x) * k
+            w.y += (y - w.y) * k
+            w.stir = toward(w.stir, 1.0, dt * 4.0)
+            if held && !w.held {
+                w.ring = 0.0
+                w.ring_x = x
+                w.ring_y = y
+            }
+        }
+        .None => { w.stir = toward(w.stir, 0.0, dt * 1.6) }
+    }
+    w.held = held
+}
+
+/// True while colour is still spreading or fading.
+pub fn changing(w: Wave, live: bool) -> bool { w.glow != (if live { 1.0f32 } else { 0.0f32 }) }
+
+/// How clear a square is kept for the title: 1 is empty, 0 is untouched.
+fn calm(x: f32, y: f32) -> f32 {
+    let dx = std.f32.max(0.0, x - 31.0)
+    let dy = std.f32.max(0.0, y - 20.0)
+    1.0 - std.f32.min(1.0, std.f32.hypot(dx, dy) / 9.0)
+}
+
+fn noise(col: u64, row: u64, beat: u64) -> u64 {
+    let n = (col * 7349 + row * 9151 + beat * 6271) % 65521
+    (n * n / 97 + n * 31) % 1000
+}
+
+fn square(w: Wave, col: u64, row: u64) -> u32 {
+    let (x, y) = (col.to_f32(), row.to_f32())
+    let level = BAYER[(row % 4) * 4 + col % 4].to_f32() / 16.0
+    if calm(x, y) > level + 0.03 { return INK }
+    // Slanted bands that bend and drift.
+    let p = (y + x * 0.24 + 4.0 * std.f32.sin(x * 0.09 + w.t * 0.55) + 2.2 * std.f32.sin(x * 0.2 - w.t * 0.8 + y * 0.06)) / 5.4 - w.t * 0.16
+    if w.stir > 0.0 {
+        let d = std.f32.hypot(x - w.x, y - w.y)
+        if d < 26.0 {
+            if d < 7.0 && noise(col, row, (w.t * 9.0).to_u64()).to_f32() < w.stir * 130.0 * (1.0 - d / 7.0) { return PAPER }
+            p += w.stir * (1.5 * std.f32.exp(0.0 - d * d / 55.0) + 0.3 * std.f32.sin(d * 0.9 - w.t * 7.0) * std.f32.exp(0.0 - d * 0.13))
+        }
+    }
+    if w.ring < 2.2 {
+        let off = (std.f32.hypot(x - w.ring_x, y - w.ring_y) - w.ring * 40.0) / 3.2
+        if off < 3.0 && off > -3.0 { p += 1.6 * std.f32.exp(0.0 - off * off - w.ring * 1.1) }
+    }
+    // Shifted far up first, so that the division below never sees a negative.
+    let up = p + 7000.0
+    let band = up.to_u64()
+    let part = up - band.to_f32()
+    let pick = if (part - 0.28) / 0.72 > level + 0.03 { (band + 1) % 7 } else { band % 7 }
+    let coloured = w.glow > 0.0 && std.f32.hypot(x - HEART_X, y - HEART_Y) + level * 14.0 < w.glow * REACH
+    if coloured { BANDS[pick] } else { GREYS[pick] }
+}
+
+/// Works out every square, row by row.
+pub fn paint(mut w: Wave) {
+    if w.cells.len() == 0 { w.cells = Vec.filled(COLS * ROWS, INK) }
+    for row in 0u64..ROWS {
+        for col in 0u64..COLS { w.cells[row * COLS + col] = square(w, col, row) }
+    }
+}
+
+test "it is grey until connected, and in full colour after" {
+    let w = Wave {}
+    go_on(mut w, 0.05, .None, false, false)
+    paint(mut w)
+    for c in w.cells { assert c != CYAN && c != BLUE && c != PINK }
+    assert !changing(w, false) && changing(w, true)
+    for _ in 0u64..60 { go_on(mut w, 0.05, .None, false, true) }
+    paint(mut w)
+    let (cyan, grey) = (0u64, 0u64)
+    for c in w.cells {
+        if c == CYAN { cyan += 1 }
+        if c == GREYS[1] || c == GREYS[2] || c == GREYS[4] { grey += 1 }
+    }
+    assert cyan > 100 && grey == 0 && !changing(w, true)
+}
+
+test "the mouse changes the squares around it and leaves the title clear" {
+    let a = Wave { t: 5.0 }
+    let b = Wave { t: 5.0, x: 26.0, y: 45.0, stir: 1.0 }
+    paint(mut a)
+    paint(mut b)
+    let (near, far) = (0u64, 0u64)
+    for i in 0u64..COLS * ROWS {
+        if a.cells[i] != b.cells[i] { if i / COLS > 18 && i / COLS < 72 { near += 1 } else { far += 1 } }
+    }
+    assert near > 60 && far == 0
+    for col in 0u64..30 { assert b.cells[10 * COLS + col] == INK }
+}
+
+test "a click starts one ripple, however long it is held" {
+    let w = Wave {}
+    go_on(mut w, 0.05, .Some((10.0, 40.0)), true, false)
+    assert w.ring == 0.0 && w.ring_x == 10.0
+    go_on(mut w, 0.05, .Some((10.0, 40.0)), true, false)
+    assert w.ring > 0.0
+}
+
+/// The logo: an R whose leg leaves as loose squares.
+const MARK: [str; 8] = ["######b.", "#######.", "##...##.", "##...##.", "######c.", "##.#.#..", "##..#.#.", "##...#.#"]
+/// How wide each quarter of a rounded square is, from its open side, in 1/100.
+const ROUND: [u32; 4] = [48, 78, 93, 99]
+
+fn mark_strokes(mut c: ui.canvas.Ctx, cell: f32) {
+    for row in 0u64..8 {
+        let shape = std.bytes.of_str(MARK[row])
+        for col in 0u64..8 {
+            // 46 is a dot, 35 a full square, 98 the top corner, 99 the bottom one.
+            let what = shape[col]
+            if what == 46 { continue }
+            let rgb = if row > 4 && col > 1 { CYAN } else { PAPER }
+            let (x, y) = (col.to_f32() * cell, row.to_f32() * cell)
+            if what == 35 {
+                mark_dash(mut c, x, y + cell / 2.0, cell, cell, rgb)
+                continue
+            }
+            for k in 0u64..4 {
+                let part = if what == 98 { ROUND[k] } else { ROUND[3 - k] }
+                mark_dash(mut c, x, y + cell / 4.0 * (k.to_f32() + 0.5), cell * part.to_f32() / 100.0, cell / 4.0, rgb)
+            }
+        }
+    }
+}
+
+fn mark_dash(mut c: ui.canvas.Ctx, x: f32, y: f32, long: f32, thick: f32, rgb: u32) {
+    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + long, y), ui.canvas.StrokeStyle { width: thick, ink: color(rgb) })
+}
+
+pub fn logo<M>(mut v: ui.View<M>, cell: f32) {
+    v.canvas_static("logo", ui.Size { w: cell * 8.0, h: cell * 8.0 }) { mut c => mark_strokes(mut c, cell) }
+}
+
+test "the logo fits in one canvas" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 32.0, 32.0), 0)
+    mark_strokes(mut c, 4.0)
+    assert c.dropped() == 0
+}

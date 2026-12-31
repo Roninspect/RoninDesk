@@ -1,0 +1,219 @@
+namespace remote.engine
+
+@derive(Copy)
+pub enum Problem {
+    /// The key file is there but unreadable. Never replaced silently: a new key
+    /// would lock out every PC that trusts the old one.
+    DamagedKeys
+    Storage
+    Network
+    BadCode
+    /// Nobody answered with this code: wrong, expired or already used.
+    NoAnswer
+    Refused
+}
+
+/// This PC's two permanent secrets, kept in `keys.bin`.
+@derive(Copy)
+pub struct Keys {
+    host: [u8; 32]
+    viewer: [u8; 32]
+}
+
+@derive(Eq)
+pub enum Presence { Online { name: str }, InUse { name: str }, Offline, NotPaired }
+
+pub fn load_keys(dir: str) -> Keys needs { std.sys.Fs, remote.link.Wire } fails { Problem } {
+    let path = "$dir/keys.bin"
+    let there = std.sys.Fs.exists(path) catch { _ => fail Problem.Storage }
+    if there {
+        let raw = std.sys.Fs.read(path) catch { _ => fail Problem.Storage }
+        if raw.len() != 64 { fail Problem.DamagedKeys }
+        return Keys { host: part(raw, 0), viewer: part(raw, 32) }
+    }
+    let k = Keys { host: fresh()?, viewer: fresh()? }
+    let raw: Vec<u8> = []
+    for b in k.host { raw.push(b) }
+    for b in k.viewer { raw.push(b) }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail Problem.Storage }
+    std.sys.Fs.write(path, raw) catch { _ => fail Problem.Storage }
+    k
+}
+
+fn fresh() -> [u8; 32] needs { remote.link.Wire } fails { Problem } {
+    let s: [u8; 32] = [0; 32]
+    if remote.link.Wire.new_secret(mut s) != 1 { fail Problem.Network }
+    s
+}
+
+fn part(raw: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = raw[at + i] }
+    out
+}
+
+pub fn load_saved(dir: str) -> Vec<remote.trust.SavedPc> needs { std.sys.Fs } fails { Problem } {
+    let path = "$dir/pcs.txt"
+    let there = std.sys.Fs.exists(path) catch { _ => fail Problem.Storage }
+    if !there { return [] }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Problem.Storage }
+    remote.trust.from_text(text)
+}
+
+pub fn store_saved(dir: str, saved: Vec<remote.trust.SavedPc>) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write("$dir/pcs.txt", std.bytes.of_str(remote.trust.to_text(saved))) catch { _ => fail Problem.Storage }
+}
+
+/// Starts a network address for `secret` and returns its handle and ID.
+pub fn open(secret: [u8; 32]) -> (i64, [u8; 32]) needs { remote.link.Wire } fails { Problem } {
+    let id: [u8; 32] = [0; 32]
+    let node = remote.link.Wire.start(secret, mut id)
+    if node <= 0 { fail Problem.Network }
+    (node, id)
+}
+
+fn id_of(secret: [u8; 32]) -> [u8; 32] needs { remote.link.Wire } fails { Problem } {
+    let id: [u8; 32] = [0; 32]
+    if remote.link.Wire.public_id(secret, mut id) != 1 { fail Problem.Network }
+    id
+}
+
+pub fn my_card(k: Keys, name: str) -> remote.link.Card needs { remote.link.Wire } fails { Problem } {
+    remote.link.Card { host_id: id_of(k.host)?, viewer_id: id_of(k.viewer)?, name: name.clone() }
+}
+
+fn saved_from(c: remote.link.Card) -> remote.trust.SavedPc {
+    remote.trust.SavedPc {
+        host_id: remote.trust.hex(c.host_id)
+        viewer_id: remote.trust.hex(c.viewer_id)
+        name: remote.trust.one_line(c.name)
+    }
+}
+
+/// Shows a code's meeting place until the other PC arrives or `wait_ms` passes.
+/// A caller with the wrong proof is dropped and the code stays good, so a
+/// stranger cannot use it up.
+pub fn offer(code: str, me: remote.link.Card, wait_ms: u64, cancelled: () -> bool) -> remote.trust.SavedPc
+    needs { remote.link.Wire, std.sys.Clock }
+    fails { Problem }
+{
+    let m = remote.pairing.meeting(code) catch { _ => fail Problem.BadCode }
+    let (node, _) = open(m.address_secret)?
+    defer remote.link.Wire.stop(node)
+    let start = std.sys.Clock.now() / 1_000_000
+    while remote.pairing.usable(start, std.sys.Clock.now() / 1_000_000, false)
+        && std.sys.Clock.now() / 1_000_000 - start < wait_ms && !cancelled() {
+        let who: [u8; 32] = [0; 32]
+        let peer = remote.link.Wire.accept(node, mut who, 500)
+        if peer <= 0 { continue }
+        let hello = hear(peer, 5000)
+        if hello is .Some(.Pair { proof, card }) {
+            if std.crypto.ct_eq(proof, m.proof) && std.crypto.ct_eq(who, card.viewer_id) {
+                say(peer, remote.link.pack_reply(remote.link.Reply.Paired { card: me.clone() }))
+                let other = saved_from(card)
+                // Let the answer arrive before the line is closed.
+                let _ = answer(peer, 3000)
+                remote.link.Wire.close(peer)
+                return other
+            }
+        }
+        say(peer, remote.link.pack_reply(remote.link.Reply.Refused))
+        remote.link.Wire.close(peer)
+    }
+    fail Problem.NoAnswer
+}
+
+/// Types a code shown on the other PC.
+pub fn enter(typed: str, k: Keys, me: remote.link.Card, wait_ms: u64) -> remote.trust.SavedPc
+    needs { remote.link.Wire, std.sys.Clock }
+    fails { Problem }
+{
+    let code = remote.pairing.clean(typed) catch { _ => fail Problem.BadCode }
+    let m = remote.pairing.meeting(code) catch { _ => fail Problem.BadCode }
+    let place = id_of(m.address_secret)?
+    let (node, _) = open(k.viewer)?
+    defer remote.link.Wire.stop(node)
+    let peer = dial(node, place, wait_ms)
+    if peer <= 0 { fail Problem.NoAnswer }
+    defer remote.link.Wire.close(peer)
+    say(peer, remote.link.pack_hello(remote.link.Hello.Pair { proof: m.proof, card: me.clone() }))
+    match answer(peer, 10_000) {
+        .Some(.Paired { card }) => saved_from(card)
+        .Some(_) => fail Problem.Refused
+        .None => fail Problem.NoAnswer
+    }
+}
+
+fn dial(node: i64, id: [u8; 32], wait_ms: u64) -> i64 needs { remote.link.Wire, std.sys.Clock } {
+    let end = std.sys.Clock.now() / 1_000_000 + wait_ms
+    while std.sys.Clock.now() / 1_000_000 < end {
+        let peer = remote.link.Wire.connect(node, id, 5000)
+        if peer > 0 { return peer }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    0
+}
+
+pub fn say(peer: i64, msg: Vec<u8>) needs { remote.link.Wire } {
+    let _ = remote.link.Wire.send(peer, remote.link.CONTROL, msg)
+}
+
+fn receive(peer: i64, wait_ms: u32) -> Option<Vec<u8>> needs { remote.link.Wire } {
+    let buf: [u8; 512] = [0; 512]
+    let n = remote.link.Wire.recv(peer, remote.link.CONTROL, mut buf, wait_ms)
+    if n <= 0 { return .None }
+    let out: Vec<u8> = []
+    for i in 0u64..n.to_u64() { out.push(buf[i]) }
+    .Some(out)
+}
+
+pub fn hear(peer: i64, wait_ms: u32) -> Option<remote.link.Hello> needs { remote.link.Wire } {
+    match receive(peer, wait_ms) {
+        .Some(b) => (try remote.link.read_hello(b)).ok()
+        .None => .None
+    }
+}
+
+pub fn answer(peer: i64, wait_ms: u32) -> Option<remote.link.Reply> needs { remote.link.Wire } {
+    match receive(peer, wait_ms) {
+        .Some(b) => (try remote.link.read_reply(b)).ok()
+        .None => .None
+    }
+}
+
+/// Asks a saved PC whether it is on and free.
+pub fn presence(node: i64, host_id: [u8; 32], wait_ms: u32) -> Presence needs { remote.link.Wire } {
+    let peer = remote.link.Wire.connect(node, host_id, wait_ms)
+    if peer <= 0 { return Presence.Offline }
+    defer remote.link.Wire.close(peer)
+    say(peer, remote.link.pack_hello(remote.link.Hello.Status))
+    match answer(peer, 5000) {
+        .Some(.Ready { name }) => Presence.Online { name: name.clone() }
+        .Some(.Busy { name }) => Presence.InUse { name: name.clone() }
+        .Some(_) => Presence.NotPaired
+        .None => Presence.Offline
+    }
+}
+
+pub fn why(p: Problem) -> str {
+    match p {
+        .DamagedKeys => "The key file is damaged."
+        .Storage => "Could not read or save the settings."
+        .Network => "Could not start the connection."
+        .BadCode => "That code is not valid."
+        .NoAnswer => "No PC answered. Check the code and try again."
+        .Refused => "The other PC refused."
+    }
+}
+
+/// The ID of the PC to connect to by itself, or nothing.
+pub fn load_auto(dir: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let path = "$dir/auto.txt"
+    let there = std.sys.Fs.exists(path) catch { _ => fail Problem.Storage }
+    if !there { return "" }
+    std.sys.Fs.read_text(path) catch { _ => fail Problem.Storage }
+}
+
+pub fn store_auto(dir: str, host_id: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write("$dir/auto.txt", std.bytes.of_str(host_id)) catch { _ => fail Problem.Storage }
+}

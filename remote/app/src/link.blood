@@ -1,0 +1,184 @@
+namespace remote.link
+
+/// The network library: finds the other PC by ID and encrypts everything.
+pub shareable extern service Wire {
+    fn new_secret(@ptr mut out: [u8]) -> i64 = "rl_new_secret"
+    fn public_id(@ptr secret: [u8], @ptr mut out_id: [u8]) -> i64 = "rl_public_id"
+    fn start(@ptr secret: [u8], @ptr mut out_id: [u8]) -> i64 = "rl_start"
+    fn online(node: i64, timeout_ms: u32) -> i64 = "rl_online"
+    fn connect(node: i64, @ptr id: [u8], timeout_ms: u32) -> i64 = "rl_connect"
+    fn accept(node: i64, @ptr mut out_id: [u8], timeout_ms: u32) -> i64 = "rl_accept"
+    fn send(peer: i64, channel: u32, data: [u8]) -> i64 = "rl_send"
+    fn video_ready(peer: i64) -> i64 = "rl_video_ready"
+    fn recv(peer: i64, channel: u32, mut out: [u8], timeout_ms: u32) -> i64 = "rl_recv"
+    fn info(peer: i64) -> i64 = "rl_info"
+    fn close(peer: i64) = "rl_close"
+    fn stop(node: i64) = "rl_stop"
+}
+
+pub const CONTROL: u32 = 0
+pub const VIDEO: u32 = 1
+const MAX_NAME: u64 = 64
+
+/// What a PC tells the other one about itself. The host key only ever answers
+/// calls and the viewer key only ever makes them.
+pub struct Card {
+    host_id: [u8; 32]
+    viewer_id: [u8; 32]
+    name: str
+}
+
+pub enum Hello {
+    /// "I typed your code": proof, then who I am.
+    Pair { proof: [u8; 32], card: Card }
+    /// "Are you there, and free?"
+    Status
+    /// "Start showing me the screen."
+    Control
+}
+
+pub enum Reply {
+    Paired { card: Card }
+    Ready { name: str }
+    Busy { name: str }
+    Refused
+}
+
+@derive(Copy)
+pub enum BadMessage { Malformed }
+
+pub fn pack_hello(h: Hello) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match h {
+        .Pair { proof, card } => {
+            out.push('P')
+            put(mut out, proof)
+            pack_card(mut out, card)
+        }
+        .Status => out.push('S')
+        .Control => out.push('C')
+    }
+    out
+}
+
+pub fn read_hello(b: [u8]) -> Hello fails { BadMessage } {
+    if b.len() == 0 { fail BadMessage.Malformed }
+    let tag = b[0]
+    if tag == 'S' && b.len() == 1 { return Hello.Status }
+    if tag == 'C' && b.len() == 1 { return Hello.Control }
+    if tag != 'P' || b.len() < 97 { fail BadMessage.Malformed }
+    Hello.Pair { proof: take32(b, 1), card: read_card(b[33..])? }
+}
+
+pub fn pack_reply(r: Reply) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match r {
+        .Paired { card } => {
+            out.push('K')
+            pack_card(mut out, card)
+        }
+        .Ready { name } => {
+            out.push('R')
+            out.append_copy(std.bytes.of_str(short(name)))
+        }
+        .Busy { name } => {
+            out.push('B')
+            out.append_copy(std.bytes.of_str(short(name)))
+        }
+        .Refused => out.push('X')
+    }
+    out
+}
+
+pub fn read_reply(b: [u8]) -> Reply fails { BadMessage } {
+    if b.len() == 0 { fail BadMessage.Malformed }
+    let tag = b[0]
+    if tag == 'K' { return Reply.Paired { card: read_card(b[1..])? } }
+    if tag == 'R' { return Reply.Ready { name: read_name(b[1..])? } }
+    if tag == 'B' { return Reply.Busy { name: read_name(b[1..])? } }
+    if tag == 'X' && b.len() == 1 { return Reply.Refused }
+    fail BadMessage.Malformed
+}
+
+fn pack_card(mut out: Vec<u8>, c: Card) {
+    put(mut out, c.host_id)
+    put(mut out, c.viewer_id)
+    out.append_copy(std.bytes.of_str(short(c.name)))
+}
+
+fn read_card(b: [u8]) -> Card fails { BadMessage } {
+    if b.len() < 64 { fail BadMessage.Malformed }
+    Card { host_id: take32(b, 0), viewer_id: take32(b, 32), name: read_name(b[64..])? }
+}
+
+fn read_name(b: [u8]) -> str fails { BadMessage } {
+    if b.len() > MAX_NAME { fail BadMessage.Malformed }
+    std.bytes.to_str(b) catch { _ => fail BadMessage.Malformed }
+}
+
+/// Cuts a name to what fits, never in the middle of a letter.
+fn short(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if out.len() + 4 > MAX_NAME { break }
+        out.push_char(c)
+    }
+    out
+}
+
+fn take32(b: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = b[at + i] }
+    out
+}
+
+priv fn sample() -> Card {
+    let c = Card { host_id: [1; 32], viewer_id: [2; 32], name: "Office PC" }
+    c
+}
+
+test "every message reads back as it was sent" {
+    let ok = try {
+        let p = read_hello(pack_hello(Hello.Pair { proof: [9; 32], card: sample() }))?
+        assert match p {
+            .Pair { proof, card } => proof[31] == 9 && card.host_id[0] == 1 && card.viewer_id[31] == 2 && card.name == "Office PC"
+            _ => false
+        }
+        assert read_hello(pack_hello(Hello.Status))? is .Status
+        assert read_hello(pack_hello(Hello.Control))? is .Control
+        assert match read_reply(pack_reply(Reply.Paired { card: sample() }))? {
+            .Paired { card } => card.name == "Office PC" && card.viewer_id[0] == 2
+            _ => false
+        }
+        assert match read_reply(pack_reply(Reply.Busy { name: "Home" }))? { .Busy { name } => name == "Home", _ => false }
+        assert match read_reply(pack_reply(Reply.Ready { name: "" }))? { .Ready { name } => name == "", _ => false }
+        assert read_reply(pack_reply(Reply.Refused))? is .Refused
+    }
+    assert ok is .Ok(_)
+}
+
+test "broken messages are refused, never guessed at" {
+    let none: Vec<u8> = []
+    assert (try read_hello(none)) is .Err(_)
+    assert (try read_hello(b"Z")) is .Err(_)
+    assert (try read_hello(b"Cx")) is .Err(_)
+    assert (try read_hello(b"Pshort")) is .Err(_)
+    assert (try read_reply(b"Kshort")) is .Err(_)
+    assert (try read_reply(b"R\xff\xfe")) is .Err(_)
+}
+
+test "long names are cut to fit" {
+    let long = ""
+    for _i in 0u64..100 { long.push("é") }
+    let ok = try {
+        match read_reply(pack_reply(Reply.Ready { name: long }))? {
+            .Ready { name } => { assert name.len() <= 64 && name.len() > 50 }
+            _ => { assert false }
+        }
+    }
+    assert ok is .Ok(_)
+}
+
+fn put(mut out: Vec<u8>, b: [u8]) {
+    for x in b { out.push(x) }
+}
