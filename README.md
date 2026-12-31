@@ -1,22 +1,25 @@
-<p align="center"><img src="docs/banner.png" alt="RoninDesk: see and control your other PC. Pair once, then just connect."></p>
+<p align="center"><img src="docs/banner.png" alt="RoninDesk, a peer-to-peer remote desktop app for Windows. Pair once, then just connect."></p>
+
+<h1 align="center">RoninDesk: fast peer-to-peer remote desktop for Windows</h1>
 
 <p align="center">
 <b><a href="../../releases/latest">Download</a></b> ·
 <a href="#why-it-is-different">Why it is different</a> ·
 <a href="#get-started">Get started</a> ·
+<a href="#ronindesk-rustdesk-or-anydesk">Compare</a> ·
 <a href="#while-you-are-connected">Options</a> ·
 <a href="#problems-and-fixes">Problems and fixes</a> ·
 <a href="#questions">Questions</a> ·
 <a href="#build-it-yourself">Build it</a>
 </p>
 
-**Your other PC, as if you were sitting at it.** RoninDesk is a fast, native remote desktop app with its own private line between your PCs. There is no public ID for strangers to dial, no account, no router to set up and no VPN to install.
+**Your other PC, as if you were sitting at it.** RoninDesk is a fast, native remote desktop app with its own private, encrypted line between your PCs. Use it for remote access to your home or office PC, with full mouse and keyboard control. There is no public ID for strangers to dial, no account, no port forwarding and no VPN to install.
 
 It is written in [Blood](https://blood-lang.org), a new language that compiles to native code. C talks to Windows and the graphics card, and Rust with [iroh](https://github.com/n0-computer/iroh) makes the connection.
 
 ## Why it is different
 
-### ⚡ Built for speed
+### ⚡ Built for speed: low latency, up to 60 fps
 
 Everything between your hand and the other screen is made to be short:
 
@@ -28,14 +31,14 @@ Everything between your hand and the other screen is made to be short:
 
 > **14 ms** from screen to screen at **60 fps** in 1920 x 1080. Measured with both ends on one PC, so your network's own delay comes on top. You see your real number live, in the bar at the top.
 
-### 🔒 A private line, not a phone number
+### 🔒 Peer-to-peer: a private line, not a phone number
 
 Most remote desktop apps give your PC an ID number. Anyone who has it can knock, and a password or an Accept button has to stop them.
 
 RoninDesk has no number. When you pair, your two PCs swap **cryptographic keys**, and from then on the key *is* the address:
 
 1. **No guessing.** Your PC does not search the network or try addresses. It asks for one exact key, and only the PC that holds it can answer.
-2. **The straightest path.** iroh opens a direct, encrypted line between the two, even through home routers. If a network blocks that, an encrypted relay carries it, and it moves to a direct line when it can.
+2. **The straightest path.** iroh opens a direct, encrypted peer-to-peer line between the two, even through home routers (NAT), with no port forwarding. If a network blocks that, an encrypted relay carries it, and it moves to a direct line when it can.
 3. **Strangers get nothing.** A PC you did not pair is refused before it sees a single pixel.
 
 It is the idea behind a private network like Tailscale, built into the app, for just your PCs.
@@ -43,9 +46,23 @@ It is the idea behind a private network like Tailscale, built into the app, for 
 ### 🎯 Made for your own PCs
 
 - **Pair once.** One short code, one time.
-- **Nobody has to be there.** Your other PC lets you in by itself, also after a restart.
+- **Unattended access.** Nobody has to be at your other PC. It lets you in by itself, also after a restart.
 - **See before you connect.** It shows whether your other PC is online.
 - **You can tell at a glance.** The moving background is grey, and bursts into colour once you are connected.
+
+## RoninDesk, RustDesk or AnyDesk?
+
+Looking for an AnyDesk, TeamViewer or RustDesk alternative? They are bigger and do more. RoninDesk does one job: connecting **your own** Windows PCs.
+
+| | RoninDesk | RustDesk, AnyDesk |
+|---|---|---|
+| **Made for** | Your own PCs | Your own PCs, and helping other people |
+| **How you reach a PC** | Pair once, then its key is the address | An ID number, plus a password or an Accept button |
+| **Who can try to connect** | Only PCs you paired | Anyone who has the ID |
+| **Works on** | Windows | Windows, Mac, Linux and phones |
+| **Clipboard, sound, files** | Not yet | Yes |
+
+**Choose RoninDesk** if you have two Windows PCs and want a direct, private connection without IDs or accounts. **Choose the others** if you need a Mac or a phone, want to send files, or help friends with their PC.
 
 ## Get started
 
@@ -119,6 +136,12 @@ Still stuck? [Open an issue](../../issues) and say what you see on both PCs.
 
 **Do both PCs need to be on the same Wi-Fi?**
 No. They can be on different networks in different places. Both just need internet.
+
+**Do I need Windows Pro?**
+RoninDesk does not use the Remote Desktop feature of Windows, which only lets you into Pro editions, so it should not matter. It has been tested on Windows 11 Pro, not on Home yet.
+
+**Can I use it to help someone else?**
+It is not made for that. A paired PC can be controlled whenever it lets others in, so only pair PCs that are yours.
 
 **Can it wake a sleeping PC?**
 No. For a PC you want to reach at any time, turn off sleep in Windows' power settings.
