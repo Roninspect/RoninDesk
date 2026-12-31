@@ -1,115 +1,139 @@
-<p align="center"><img src="docs/logo.png" width="96" alt="RoninDesk logo"></p>
-<h1 align="center">RoninDesk</h1>
-<p align="center">See and control your other Windows PC. Pair once with a code, then just connect.<br>
-Written in <a href="https://blood-lang.org">Blood</a>, with C for the Windows parts and Rust for the network.</p>
+<p align="center"><img src="docs/banner.png" alt="RoninDesk: see and control your other PC. Pair once, then just connect."></p>
 
 <p align="center">
-<img src="docs/1-start.png" width="24%" alt="First start: show a code or enter a code">
-<img src="docs/2-code.png" width="24%" alt="A pairing code with a Copy button">
-<img src="docs/3-ready.png" width="24%" alt="The other PC is online, with a Connect button">
-<img src="docs/4-connected.png" width="24%" alt="Connected: the background turns to colour">
+<b><a href="../../releases/latest">Download</a></b> ·
+<a href="#get-started">Get started</a> ·
+<a href="#while-you-are-connected">Options</a> ·
+<a href="#problems-and-fixes">Problems and fixes</a> ·
+<a href="#questions">Questions</a> ·
+<a href="#build-it-yourself">Build it</a>
 </p>
 
-The background is grey while you are not connected and turns to colour when you are. It moves, and it reacts to your mouse.
+RoninDesk is a small remote desktop app for **your own Windows PCs**. Sit at one, use the other, whether it is in the next room or on another network. There is no account to make, no router to set up and no VPN to install.
 
-## What it does
+It is written in [Blood](https://blood-lang.org), a new programming language, with C for the Windows parts and Rust for the network.
 
-- **Pair once.** One PC shows a code, the other types it. After that they know each other.
-- **No account, no port forwarding, no separate VPN.** The PCs connect directly when they can, even from different networks, and go through a relay when they cannot.
-- **Shows whether your other PC is online**, and can connect to it by itself.
-- **Works when nobody is there**, once you switch on *Let my other PC in*.
-- **Lives next to the clock** and starts with Windows.
-- **Options while connected:** quality, 30 or 60 frames a second, live fps, delay and data use.
+## Why use it
 
-## Install
+- **Set up once.** Pair your two PCs with a short code. They remember each other from then on.
+- **See before you connect.** It shows whether your other PC is online.
+- **Nobody has to be there.** Your other PC can let you in by itself, without anyone pressing Accept.
+- **Direct when possible.** Your PCs talk straight to each other. A relay steps in only when they cannot.
+- **Out of the way.** It starts with Windows and waits next to the clock.
+- **You can tell at a glance.** The moving background is grey, and turns to colour once you are connected.
 
-1. Download **RoninDesk Setup.exe** from the [latest release](../../releases/latest).
-2. Open it and choose **Yes** when Windows asks. The file is not signed, so Windows shows "Unknown publisher" and SmartScreen may warn about it.
-3. Press **Install**, then **Finish**. Do the same on your other PC.
+## Get started
 
-<img src="docs/0-setup.png" width="480" alt="RoninDesk Setup">
+You need two PCs with 64-bit Windows. It was made and tested on Windows 11.
 
-You need 64-bit Windows. It was made and tested on Windows 11.
+### 1. Install it on both PCs
 
-## How to use it
+Download **RoninDesk Setup** from the [latest release](../../releases/latest), open it and press **Install**.
 
-### 1. Pair your two PCs (only once)
+> [!NOTE]
+> The file is not signed, so Windows may say "Unknown publisher" or "Windows protected your PC". In the second case, choose **More info**, then **Run anyway**.
 
-1. On one PC press **Show a code**. **Copy code** copies it for you.
-2. On the other PC press **Enter a code**, type or **Paste** it, and press **Pair**.
+### 2. Pair them
 
-A code works once, for 10 minutes.
+You only do this once. The code works one time and runs out after 10 minutes.
 
-### 2. Let yourself in
+| On one PC | On the other PC |
+|:---:|:---:|
+| Press **Show a code** | Press **Enter a code**, type it, press **Pair** |
+| <img src="docs/2-code.png" width="330" alt="A pairing code, with a Copy code button"> | <img src="docs/2-enter.png" width="330" alt="A box for the code, with Paste, Pair and Cancel buttons"> |
 
-On the PC you want to **control**, set **Let my other PC in** to **On** and choose **Yes** when Windows asks. This adds a Windows service, so that PC can be reached whenever it is on. Set it to **Off** to stop it.
+### 3. Open the door on the PC you want to control
 
-### 3. Connect
+On that PC, set **Let my other PC in** to **On** and choose **Yes** when Windows asks.
 
-On the PC you are sitting at, wait for **Online and ready** and press **Connect**. Whoever starts the connection is the one in control. Set **Connect by itself** to **On** to skip this step next time.
+Without this step, that PC shows as **Offline**. It stays on after a restart, so you do it once.
 
-### 4. While you are connected
+### 4. Connect
 
-<img src="docs/5-options.png" width="340" align="right" alt="The options panel">
+| Wait for **Online and ready**, press **Connect** | You are in |
+|:---:|:---:|
+| <img src="docs/3-ready.png" width="330" alt="The other PC is online and the Connect button is blue"> | <img src="docs/4-connected.png" width="330" alt="Connected: the background is now in colour"> |
 
-Click the small bar at the top of the screen window to open the options.
+The other PC's screen opens in its own window, and your mouse and keyboard work there. The PC being controlled shows a small sign saying so.
 
-| Option | What it does |
+Want to skip the button? Set **Connect by itself** to **On**.
+
+## While you are connected
+
+Press **F11** for full screen. While the other PC's window is active, all keys go there, even **Alt+Tab** and the **Windows** key. To get back to your own PC, press **F11** to leave full screen and click any other window.
+
+Click the small bar at the top of the screen window to open the options:
+
+<p align="center"><img src="docs/5-options.png" width="425" alt="The options: network, data, picture, quality, frames a second, keep numbers on, full screen, disconnect"></p>
+
+| Option | Choose |
 |---|---|
-| Quality | **Auto** follows your line, **Sharp** favours detail, **Fast** favours speed |
-| Frames a second | **30** uses less data, **60** is smoother |
-| Keep numbers on | Leaves fps and delay showing |
-| Full screen | Also **F11** |
-| Disconnect | Ends it |
+| **Quality** | **Auto** adjusts to your connection. **Sharp** is best for reading text. **Fast** is best on a slow line |
+| **Frames a second** | **60** is smoother. **30** uses less data |
+| **Keep numbers on** | **On** keeps the speed and delay in view |
+| **Disconnect** | Ends the connection |
 
-Closing the main window only puts RoninDesk away. To end it, right-click its icon next to the clock and choose **Quit**.
+If the line drops, leave the window open: it keeps trying to get back.
 
-<br clear="right">
+**To make it faster:** use a network cable or 5 GHz Wi-Fi on both PCs, and check that the top bar says **Direct**. If it says **Relay**, or the picture lags, choose **Fast** and **30**.
 
-### Tips for a fast connection
+## Problems and fixes
 
-- Use a cable or 5 GHz Wi-Fi on both PCs.
-- Look at the top bar: **Direct** is fast, **Relay** is slower.
-- On a slow line choose **Fast** and **30**.
-
-### Something is wrong?
-
-| You see | Try |
+| What you see | What to do |
 |---|---|
-| Offline | Check that the other PC is on, awake and online, and that *Let my other PC in* is **On** there |
-| Already in use | Another connection is open. End that one first |
-| It no longer knows this PC | Remove it from the list and pair again |
-| "Let in is set up but stopped" | Turn *Let my other PC in* off, then on |
+| **Offline** | On the other PC, check that it is awake, has internet, and has **Let my other PC in** set to **On** |
+| **Online, but already in use** | Someone is connected to it already. Only one connection works at a time |
+| **It no longer knows this PC** | Press **Remove**, then pair again |
+| **Let in is set up but stopped** | On that PC, turn **Let my other PC in** off, then on |
+| The code is not accepted | Codes run out after 10 minutes. Press **Show a code** for a new one and leave it on screen until the PCs are paired |
+| The window disappeared | Closing it only puts it away. Look for the icon next to the clock, under the **^** arrow |
 
-### Remove it
+Still stuck? [Open an issue](../../issues) and say what you see on both PCs.
 
-Windows **Settings → Apps → Installed apps → RoninDesk → Uninstall**. Your keys and paired PCs stay in `C:\ProgramData\RoninDesk`; delete that folder too if you do not want them.
+## Questions
 
-## How it keeps others out
+**Do both PCs need to be on the same Wi-Fi?**
+No. They can be on different networks in different places. Both just need internet.
 
-- Every PC has its own secret keys, made on that PC. Only a PC you paired is let in, and that is checked on every connection.
-- Everything between the two PCs is encrypted, also through a relay.
-- Finding each other and relaying use the public servers of the [iroh](https://github.com/n0-computer/iroh) project. They cannot see your screen, but they do handle connection details such as IP addresses.
+**Can it wake a sleeping PC?**
+No. For a PC you want to reach at any time, turn off sleep in Windows' power settings.
 
-**A PC with *Let my other PC in* switched on can be fully controlled by the PC you paired it with. Only pair PCs that are yours.** This is a young hobby project and nobody has audited its security.
+**Can I control it in both directions?**
+Yes. Set **Let my other PC in** to **On** on both. Whoever presses **Connect** is the one in control.
 
-## What is not there yet
+**How do I close it completely?**
+Right-click its icon next to the clock and choose **Quit**. If **Let my other PC in** is on, that PC can still be reached. Turn that off too if you do not want it.
 
-No shared clipboard, sound, file transfer or second monitor. Not fully tested yet: the sign-in screen, very slow lines, and uninstalling.
+**How do I uninstall it?**
+In Windows, go to **Settings → Apps → Installed apps → RoninDesk → Uninstall**. Your keys and pairings stay in `C:\ProgramData\RoninDesk`. Delete that folder as well to remove everything.
+
+## Is it safe?
+
+- Only PCs you paired can get in. This is checked on every connection with secret keys that never leave your PC.
+- Everything sent between your PCs is encrypted, also when it goes through a relay.
+- To find each other, your PCs use the public servers of the [iroh](https://github.com/n0-computer/iroh) project. Those servers see connection details such as IP addresses, but not your screen.
+
+> [!WARNING]
+> A PC you pair with gets **full control** when **Let my other PC in** is on. Only pair PCs that are yours, and never give a code to someone who asks for one. This is a young hobby project, and nobody has audited its security.
+
+## Not there yet
+
+- Shared clipboard, sound, file transfer and a second monitor
+- Not fully tested: the Windows sign-in screen, very slow lines, and uninstalling
 
 ## Build it yourself
 
-You need [Blood](https://blood-lang.org) 0.0.28, [Rust](https://rustup.rs), LLVM/Clang, and the Visual Studio C++ Build Tools with the Windows SDK. With `blood`, `cargo` and `clang` on your PATH:
+Install [Blood](https://blood-lang.org) 0.0.28, [Rust](https://rustup.rs), LLVM/Clang, and the Visual Studio C++ Build Tools with the Windows SDK. Make sure `blood`, `cargo` and `clang` are on your PATH, then run:
 
 ```powershell
 .\build.ps1
 ```
 
-Run the tests from `remote\app` with `blood test`.
+This makes `RoninDesk Setup.exe`. The first time takes about 5 minutes. To run the tests, use `blood test` in `remote\app`.
 
 | Folder | What is in it |
 |---|---|
-| `remote/app/src` | The app: window, pairing, sessions, background (Blood) |
-| `remote/app/native` | Screen capture, video, input, tray and service (C) |
-| `remote/link` | The encrypted connection, on top of iroh (Rust) |
+| `remote/app/src` | The app: window, pairing, connection and background (Blood) |
+| `remote/app/native` | Screen capture, video, mouse and keyboard, tray and service (C) |
+| `remote/link` | The encrypted connection, built on iroh (Rust) |
 | `remote/setup` | The installer (C) |
