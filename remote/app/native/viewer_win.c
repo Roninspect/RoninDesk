@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <d3d10.h>
@@ -26,6 +27,11 @@
 #define EVENT_SIZE 8
 #define QUEUE 512u
 #define WM_APP_QUIT (WM_APP + 1)
+#define WM_APP_NOTE (WM_APP + 2)
+#define MAX_PATHS (1u << 20)
+
+int64_t sh_paths(void *drop, uint8_t *out, size_t cap);          // share_win.c
+int64_t sh_copied_files(uint8_t *out, size_t cap);
 
 static struct {
     HWND hwnd;
@@ -55,8 +61,16 @@ static struct {
     UINT last_slice;
     uint32_t vid_w, vid_h, tex_w, tex_h, out_w, out_h, vpe_w, vpe_h;
     int mf, inited;
+    int hevc;                   // what the decoder is open for
+    int need_key, bad;          // pictures in between are useless until a full one
+    volatile LONG ask;          // a file button that was pressed: ASK_*
+    uint8_t *drop;              // files dropped on the window, guarded by qlock
+    size_t drop_len;
     int64_t frame_no, shown;
 } V;
+
+enum { ASK_NOTHING, ASK_SEND, ASK_GET, ASK_STOP };
+static volatile LONG g_no_hevc;  // H.265 turned out not to work here
 
 // ---- input queue -----------------------------------------------------------
 // Event: kind, a, b, c, then two 16-bit numbers (little endian).
@@ -169,7 +183,7 @@ static void draw(void);
 
 // ---- the panel: numbers and options over the picture -----------------------
 
-enum { ACT_NONE, ACT_TOGGLE, ACT_AUTO, ACT_SHARP, ACT_FAST, ACT_30, ACT_60, ACT_KEEP, ACT_HIDE, ACT_FULL, ACT_END };
+enum { ACT_NONE, ACT_TOGGLE, ACT_AUTO, ACT_SHARP, ACT_FAST, ACT_30, ACT_60, ACT_KEEP, ACT_HIDE, ACT_FULL, ACT_END, ACT_SEND, ACT_GET, ACT_STOP };
 
 #define INK RGB(5, 7, 13)
 #define PAPER RGB(234, 246, 246)
@@ -185,9 +199,15 @@ static struct {
     int open, dpi, over;
     volatile LONG fps, delay_ms, ping_ms, direct, kbps, w, h;    // numbers
     volatile LONG opt_fps, opt_quality, opt_keep;                // choices
-    struct { RECT r; int act; } hit[16];
+    struct { RECT r; int act; } hit[20];
     int hits;
+    wchar_t note[96];                                            // news about files
+    int part;                    // thousandths done, or -1
+    CRITICAL_SECTION lock;       // guards the note
+    int locked;
 } P;
+
+#define NOTE_TALL 26
 
 static int px(int v) { return MulDiv(v, P.dpi, 96); }
 
@@ -197,8 +217,9 @@ static void panel_place(void) {
     if (!P.wnd || !V.hwnd) return;
     GetClientRect(V.hwnd, &c);
     ClientToScreen(V.hwnd, &at);
-    int w = px(P.open ? 340 : 270), h = px(P.open ? 312 : 30);
-    int want = IsWindowVisible(V.hwnd) && !IsIconic(V.hwnd) && (P.open || P.opt_keep || P.over) && c.right > w;
+    int note = P.note[0] != 0;
+    int w = px(P.open || note ? 340 : 270), h = px((P.open ? 354 : 30) + (note ? NOTE_TALL : 0));
+    int want = IsWindowVisible(V.hwnd) && !IsIconic(V.hwnd) && (P.open || P.opt_keep || P.over || note) && c.right > w;
     SetWindowPos(P.wnd, NULL, at.x + (c.right - w) / 2, at.y, w, h,
         SWP_NOACTIVATE | SWP_NOZORDER | (want ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
@@ -206,13 +227,19 @@ static void panel_place(void) {
 static void say(HDC d, const wchar_t *s, int x, int y, int w, int h, COLORREF ink, UINT how) {
     RECT r = { x, y, x + w, y + h };
     SetTextColor(d, ink);
-    DrawTextW(d, s, -1, &r, how | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(d, s, -1, &r, how | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 static void block(HDC d, int x, int y, int w, int h, COLORREF c) {
     RECT r = { x, y, x + w, y + h };
     SetDCBrushColor(d, c);
     FillRect(d, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+}
+
+static void hit(int x, int y, int w, int h, int act) {
+    RECT r = { x, y, x + w, y + h };
+    P.hit[P.hits].r = r;
+    P.hit[P.hits++].act = act;
 }
 
 // Two choices or more side by side; the current one is filled.
@@ -222,9 +249,7 @@ static void choice(HDC d, int right, int y, int row, const wchar_t *const *names
         int x = right - w * (n - i);
         block(d, x, y + (row - h) / 2, w - px(2), h, i == on ? CYAN : LINE);
         say(d, names[i], x, y, w - px(2), row, i == on ? INK : PAPER, DT_CENTER);
-        RECT r = { x, y, x + w, y + row };
-        P.hit[P.hits].r = r;
-        P.hit[P.hits++].act = acts[i];
+        hit(x, y, w, row, acts[i]);
     }
 }
 
@@ -251,9 +276,23 @@ static void panel_paint(HWND wnd) {
     say(d, t, px(88), 0, px(70), top, slow > 120 ? PINK : CYAN, DT_LEFT);
     say(d, P.direct ? L"Direct" : L"Relay", px(160), 0, px(60), top, P.direct ? PAPER : PINK, DT_LEFT);
     say(d, P.open ? L"\x25B2" : L"\x25BC", c.right - px(34), 0, px(20), top, QUIET, DT_CENTER);
-    RECT head = { 0, 0, c.right, top };
-    P.hit[P.hits].r = head;
-    P.hit[P.hits++].act = ACT_TOGGLE;
+    hit(0, 0, c.right, top, ACT_TOGGLE);
+    if (P.note[0]) {
+        int y = top, tall = px(NOTE_TALL), busy;
+        EnterCriticalSection(&P.lock);
+        wcscpy_s(t, 96, P.note);
+        int part = P.part;
+        LeaveCriticalSection(&P.lock);
+        busy = part >= 0;
+        block(d, 0, y, c.right, tall, LINE);
+        say(d, t, pad, y, c.right - pad * 2 - (busy ? px(50) : 0), tall, PAPER, DT_LEFT);
+        if (busy) {
+            block(d, 0, y + tall - px(2), MulDiv(c.right, part, 1000), px(2), CYAN);
+            say(d, L"Stop", c.right - pad - px(40), y, px(40), tall, PINK, DT_RIGHT);
+            hit(c.right - pad - px(50), y, px(50) + pad, tall, ACT_STOP);
+        }
+        top += tall;
+    }
 
     if (P.open) {
         static const wchar_t *const q[] = { L"Auto", L"Sharp", L"Fast" }, *const f[] = { L"30", L"60" }, *const k[] = { L"On", L"Off" };
@@ -275,7 +314,7 @@ static void panel_paint(HWND wnd) {
             say(d, names[i], pad, y, px(170), row, QUIET, DT_LEFT);
             if (i == 0) swprintf(t, 96, L"%ld ms, %ls", P.ping_ms, P.direct ? L"direct" : L"through relay");
             if (i == 1) swprintf(t, 96, L"%ld.%ld Mbps", P.kbps / 1000, P.kbps % 1000 / 100);
-            if (i == 2) swprintf(t, 96, L"%ld x %ld", P.w, P.h);
+            if (i == 2) swprintf(t, 96, L"%ld x %ld, %ls", P.w, P.h, V.hevc ? L"H.265" : L"H.264");
             if (i < 3) say(d, t, pad, y, right - pad, row, PAPER, DT_RIGHT);
             if (i == 3) choice(d, right, y, row, q, qa, 3, (int)P.opt_quality);
             if (i == 4) choice(d, right, y, row, f, fa, 2, P.opt_fps == 30 ? 0 : 1);
@@ -285,14 +324,18 @@ static void panel_paint(HWND wnd) {
         y += px(12);
         int half = (right - pad - px(8)) / 2, tall = px(34);
         block(d, pad, y, half, tall, LINE);
+        say(d, L"Send copied files", pad, y, half, tall, PAPER, DT_CENTER);
+        hit(pad, y, half, tall, ACT_SEND);
+        block(d, right - half, y, half, tall, LINE);
+        say(d, L"Get copied files", right - half, y, half, tall, PAPER, DT_CENTER);
+        hit(right - half, y, half, tall, ACT_GET);
+        y += tall + px(8);
+        block(d, pad, y, half, tall, LINE);
         say(d, V.full ? L"Window (F11)" : L"Full screen (F11)", pad, y, half, tall, PAPER, DT_CENTER);
         block(d, right - half, y, half, tall, PINK);
         say(d, L"Disconnect", right - half, y, half, tall, RGB(255, 255, 255), DT_CENTER);
-        RECT a = { pad, y, pad + half, y + tall }, b = { right - half, y, right, y + tall };
-        P.hit[P.hits].r = a;
-        P.hit[P.hits++].act = ACT_FULL;
-        P.hit[P.hits].r = b;
-        P.hit[P.hits++].act = ACT_END;
+        hit(pad, y, half, tall, ACT_FULL);
+        hit(right - half, y, half, tall, ACT_END);
     }
     BitBlt(real, 0, 0, c.right, c.bottom, d, 0, 0, SRCCOPY);
     SelectObject(d, was);
@@ -307,6 +350,15 @@ static LRESULT CALLBACK on_panel(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: panel_paint(h); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_TIMER: {
+        if (w == 2) {
+            KillTimer(h, 2);
+            EnterCriticalSection(&P.lock);
+            if (P.part < 0) P.note[0] = 0;
+            LeaveCriticalSection(&P.lock);
+            panel_place();
+            InvalidateRect(h, NULL, FALSE);
+            return 0;
+        }
         // With the numbers off, the bar only stays while the mouse is on it.
         POINT p;
         RECT r;
@@ -330,6 +382,9 @@ static LRESULT CALLBACK on_panel(HWND h, UINT m, WPARAM w, LPARAM l) {
             case ACT_HIDE: P.opt_keep = 0; P.over = 1; SetTimer(h, 1, 700, NULL); break;
             case ACT_FULL: PostMessageW(V.hwnd, WM_APP, 0, 0); break;
             case ACT_END: PostMessageW(V.hwnd, WM_CLOSE, 0, 0); return 0;
+            case ACT_SEND: InterlockedExchange(&V.ask, ASK_SEND); break;
+            case ACT_GET: InterlockedExchange(&V.ask, ASK_GET); break;
+            case ACT_STOP: InterlockedExchange(&V.ask, ASK_STOP); break;
             }
             SetEvent(V.wake);
             panel_place();
@@ -380,6 +435,57 @@ void vw_numbers(uint32_t fps, uint32_t delay_ms, uint32_t ping_ms, uint32_t dire
 
 int64_t vw_shown(void) { return V.shown; }
 
+// Shows a line about files under the bar. `part` is how much is done in
+// thousandths; with -1 the line goes away by itself after a while.
+void vw_note(const uint8_t *text, size_t len, int32_t part) {
+    wchar_t t[96] = {0};
+    if (!V.inited || !P.locked) return;
+    MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)(len > 90 ? 90 : len), t, 95);
+    EnterCriticalSection(&P.lock);
+    wcscpy_s(P.note, 96, t);
+    P.part = part > 1000 ? 1000 : part;
+    LeaveCriticalSection(&P.lock);
+    PostMessageW(V.hwnd, WM_APP_NOTE, 0, 0);
+}
+
+// True while the person is using the other PC through this window.
+int64_t vw_active(void) { return V.inited && V.active; }
+
+// What the person wants done with files. > 0: that many bytes of paths to send,
+// a line break after each. 0: nothing. -2: get the ones copied over there.
+// -3: stop. -4: nothing is copied here. -5: more paths than fit.
+int64_t vw_files(uint8_t *out, size_t cap) {
+    int64_t n = 0;
+    if (!V.inited) return 0;
+    EnterCriticalSection(&V.qlock);
+    if (V.drop) {
+        n = V.drop_len <= cap ? (int64_t)V.drop_len : -5;
+        if (n > 0) memcpy(out, V.drop, V.drop_len);
+        HeapFree(GetProcessHeap(), 0, V.drop);
+        V.drop = NULL;
+    }
+    LeaveCriticalSection(&V.qlock);
+    if (n) return n;
+    switch (InterlockedExchange(&V.ask, ASK_NOTHING)) {
+    case ASK_SEND: n = sh_copied_files(out, cap); return n > 0 ? n : -4;
+    case ASK_GET: return -2;
+    case ASK_STOP: return -3;
+    }
+    return 0;
+}
+
+static void dropped(HDROP d) {
+    uint8_t *b = HeapAlloc(GetProcessHeap(), 0, MAX_PATHS);
+    int64_t n = b ? sh_paths(d, b, MAX_PATHS) : 0;
+    DragFinish(d);
+    EnterCriticalSection(&V.qlock);
+    if (V.drop) HeapFree(GetProcessHeap(), 0, V.drop);
+    V.drop = n > 0 ? b : NULL;
+    V.drop_len = n > 0 ? (size_t)n : 0;
+    LeaveCriticalSection(&V.qlock);
+    if (b && n <= 0) HeapFree(GetProcessHeap(), 0, b);
+    SetEvent(V.wake);
+}
 
 static LRESULT CALLBACK on_message(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -399,6 +505,14 @@ static LRESULT CALLBACK on_message(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ACTIVATE:
         V.active = LOWORD(w) != WA_INACTIVE;
         if (!V.active) let_go();
+        SetEvent(V.wake);
+        return 0;
+    case WM_DROPFILES: dropped((HDROP)w); return 0;
+    case WM_APP_NOTE:
+        KillTimer(P.wnd, 2);
+        if (P.part < 0) SetTimer(P.wnd, 2, 6000, NULL);
+        panel_place();
+        InvalidateRect(P.wnd, NULL, FALSE);
         return 0;
     case WM_CAPTURECHANGED: if (V.buttons && (HWND)l != h) let_go(); return 0;
     case WM_SIZE: EnterCriticalSection(&V.lock); draw(); LeaveCriticalSection(&V.lock); panel_place(); return 0;
@@ -432,6 +546,7 @@ static DWORD WINAPI window_thread(void *unused) {
     if (V.hwnd) {
         DwmSetWindowAttribute(V.hwnd, 20 /* dark title bar */, &dark, sizeof dark);
         panel_make(c.hInstance);
+        DragAcceptFiles(V.hwnd, TRUE);
         V.hook = SetWindowsHookExW(WH_KEYBOARD_LL, on_key, c.hInstance, 0);
     }
     SetEvent(V.ready);
@@ -576,11 +691,59 @@ static int pick_output(void) {
     return 0;
 }
 
-static int open_decoder(void) {
+// H.265 comes with Windows as a separate part that not every PC has.
+static IMFTransform *hevc_decoder(void) {
+    MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_HEVC };
+    IMFActivate **list = NULL;
+    IMFTransform *dec = NULL;
+    UINT32 count = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &in, NULL, &list, &count))) return NULL;
+    for (UINT32 i = 0; i < count; i++) {
+        IMFAttributes *a = NULL;
+        UINT32 d3d = 0;
+        if (!dec && SUCCEEDED(IMFActivate_ActivateObject(list[i], &IID_IMFTransform, (void **)&dec))) {
+            if (SUCCEEDED(IMFTransform_GetAttributes(dec, &a)) && a) { IMFAttributes_GetUINT32(a, &MF_SA_D3D11_AWARE, &d3d); IMFAttributes_Release(a); }
+            if (!d3d) DROP(dec);
+        }
+        IMFActivate_Release(list[i]);
+    }
+    CoTaskMemFree(list);
+    return dec;
+}
+
+// 1 when this PC can show H.265 with its graphics chip, else 0.
+int64_t vw_hevc(void) {
+    static volatile LONG known;     // 1 no, 2 yes
+    if (known) return known == 2 && !g_no_hevc;
+    ID3D11Device *dev = NULL;
+    ID3D11VideoDevice *v = NULL;
+    IMFTransform *dec = NULL;
+    BOOL ok = FALSE;
+    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
+        if (SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &dev, NULL, NULL)) &&
+            SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_ID3D11VideoDevice, (void **)&v)) &&
+            FAILED(ID3D11VideoDevice_CheckVideoDecoderFormat(v, &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, DXGI_FORMAT_NV12, &ok))) ok = FALSE;
+        if (ok) { dec = hevc_decoder(); ok = dec != NULL; }
+        DROP(dec);
+        DROP(v);
+        DROP(dev);
+        MFShutdown();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    InterlockedExchange(&known, ok ? 2 : 1);
+    return ok && !g_no_hevc;
+}
+
+static int open_decoder(int hevc) {
     IMFAttributes *attr = NULL;
     IMFMediaType *t = NULL;
-    HRESULT hr = CoCreateInstance(&CLSID_CMSH264DecoderMFT, NULL, CLSCTX_INPROC_SERVER, &IID_IMFTransform, (void **)&V.dec);
-    if (FAILED(hr)) return 0;
+    HRESULT hr = S_OK;
+    DROP(V.dec);
+    V.hevc = hevc;
+    if (hevc) V.dec = hevc_decoder();
+    else hr = CoCreateInstance(&CLSID_CMSH264DecoderMFT, NULL, CLSCTX_INPROC_SERVER, &IID_IMFTransform, (void **)&V.dec);
+    if (FAILED(hr) || !V.dec) return 0;
     if (SUCCEEDED(IMFTransform_GetAttributes(V.dec, &attr)) && attr) {
         IMFAttributes_SetUINT32(attr, &CODECAPI_AVLowLatencyMode, 1);
         IMFAttributes_Release(attr);
@@ -588,11 +751,13 @@ static int open_decoder(void) {
     if (FAILED(IMFTransform_ProcessMessage(V.dec, MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)V.mgr))) return 0;
     if (FAILED(MFCreateMediaType(&t))) return 0;
     IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-    IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFVideoFormat_H264);
+    IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264);
+    // This one wants a size to begin with. The real one comes with the picture.
+    if (hevc) IMFMediaType_SetUINT64(t, &MF_MT_FRAME_SIZE, (1920ull << 32) | 1080u);
     hr = IMFTransform_SetInputType(V.dec, 0, t, 0);
     IMFMediaType_Release(t);
     if (FAILED(hr)) return 0;
-    pick_output();
+    if (!pick_output() && hevc) return 0;
     IMFTransform_ProcessMessage(V.dec, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     IMFTransform_ProcessMessage(V.dec, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return 1;
@@ -645,12 +810,34 @@ static int drain(void) {
     }
 }
 
+// Looks at a full picture: 1 = H.264, 2 = H.265. 0 = it builds on earlier ones.
+static int full_picture(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i + 4 < n && i < 2048; i++) {
+        if (p[i] || p[i + 1] || p[i + 2] != 1) continue;
+        uint8_t b = p[i + 3];
+        if (!(b & 0x81) && p[i + 4] == 1) {
+            // H.265: settings or a picture that stands alone, else a mark or remark.
+            int kind = b >> 1;
+            if ((kind >= 32 && kind <= 34) || (kind >= 16 && kind <= 21)) return 2;
+            if (kind == 35 || kind == 39) continue;
+        }
+        int kind = b & 31;
+        if (kind == 7 || kind == 5) return 1;
+        if (kind != 9 && kind != 6) return 0;
+    }
+    return 0;
+}
+
 // ---- called from Blood -----------------------------------------------------
 
 void vw_close(void) {
     if (!V.inited) return;
     if (V.hwnd && !V.closed) PostMessageW(V.hwnd, WM_APP_QUIT, 0, 0);
     if (V.thread) { WaitForSingleObject(V.thread, 5000); CloseHandle(V.thread); }
+    if (V.drop) HeapFree(GetProcessHeap(), 0, V.drop);
+    if (P.locked) DeleteCriticalSection(&P.lock);
+    P.locked = 0;
+    P.note[0] = 0;
     DROP(V.dec);
     DROP(V.last);
     DROP(V.vp);
@@ -674,6 +861,10 @@ int64_t vw_open(const uint8_t *title, size_t len) {
     vw_close();
     InitializeCriticalSection(&V.lock);
     InitializeCriticalSection(&V.qlock);
+    InitializeCriticalSection(&P.lock);
+    P.locked = 1;
+    P.part = -1;
+    V.need_key = 1;
     V.inited = 1;
     MultiByteToWideChar(CP_UTF8, 0, (const char *)title, (int)(len > 100 ? 100 : len), V.title, 127);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -685,7 +876,7 @@ int64_t vw_open(const uint8_t *title, size_t len) {
     if (V.thread) WaitForSingleObject(V.ready, 5000);
     if (!V.hwnd) { vw_close(); return -2; }
     if (!open_device()) { vw_close(); return -3; }
-    if (!open_decoder()) { vw_close(); return -4; }
+    if (!open_decoder(0)) { vw_close(); return -4; }
     return 1;
 }
 
@@ -698,6 +889,18 @@ int64_t vw_frame(const uint8_t *data, size_t len) {
     int got = -1;
     if (!V.inited || V.closed) return -2;
     if (!data || !len || len > (64u << 20)) return -1;
+    int full = full_picture(data, len);
+    if (V.need_key && !full) return 0;
+    if (full && (full == 2) != V.hevc) {
+        EnterCriticalSection(&V.lock);
+        int ok = open_decoder(full == 2);
+        LeaveCriticalSection(&V.lock);
+        if (!ok) {
+            if (full == 2) InterlockedExchange(&g_no_hevc, 1);
+            V.need_key = 1;
+            return -1;
+        }
+    }
     if (FAILED(MFCreateMemoryBuffer((DWORD)len, &b))) return -1;
     if (SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, NULL))) {
         memcpy(p, data, len);
@@ -716,8 +919,15 @@ int64_t vw_frame(const uint8_t *data, size_t len) {
         }
     }
     IMFMediaBuffer_Release(b);
+    V.need_key = got < 0;
+    V.bad = got < 0 ? V.bad + 1 : got > 0 ? 0 : V.bad;
+    // The other PC goes back to H.264 when this one keeps failing.
+    if (V.bad >= 3 && V.hevc) InterlockedExchange(&g_no_hevc, 1);
     return got > 0 ? 1 : got;
 }
+
+// Pictures went missing on the way: wait for a full one.
+void vw_lost(void) { V.need_key = 1; }
 
 // Waits for input and copies as many 8-byte events as fit.
 // Returns the bytes copied, 0 on timeout, -1 once the window is closed.

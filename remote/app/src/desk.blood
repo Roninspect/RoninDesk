@@ -2,7 +2,7 @@ namespace remote.desk
 
 /// What the window asks the background worker to do.
 @derive(Eq)
-pub enum Job { Nothing, Connect { host_id: str }, ShowCode, EnterCode { typed: str }, Remove { host_id: str }, Auto { host_id: str, on: bool }, Share { on: bool }, SignIn { on: bool } }
+pub enum Job { Nothing, Connect { host_id: str }, ShowCode, EnterCode { typed: str }, Remove { host_id: str }, Auto { host_id: str, on: bool }, Share { on: bool }, SignIn { on: bool }, Update }
 
 @derive(Eq)
 pub enum Phase { Resting, Controlling { name: str }, ShowingCode { code: str }, Pairing, Asking, Good { text: str }, Bad { text: str } }
@@ -30,6 +30,11 @@ pub struct Board {
     away: bool = false
     cancel: bool = false
     quit: bool = false
+    /// A newer version, how much of it is downloaded (-1 not started), and
+    /// whether the Update button was pressed.
+    update: Option<remote.update.Release> = .None
+    update_part: i64 = -1
+    get_update: bool = false
 }
 
 pub fn blank() -> Board {
@@ -66,7 +71,7 @@ fn set_phase(board: std.sync.Shared<std.sync.Mutex<Board>>, move p: Phase) {
 /// Runs until the window closes: does what it asks, and in between keeps
 /// checking which PCs are on.
 pub fn work(board: std.sync.Shared<std.sync.Mutex<Board>>, dir: str, name: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.setup.System, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.share.Clip, remote.setup.System, std.tasks.Tasks }
     fails { remote.engine.Problem }
 {
     let keys = remote.engine.load_keys(dir)?
@@ -130,6 +135,7 @@ pub fn work(board: std.sync.Shared<std.sync.Mutex<Board>>, dir: str, name: str)
                 })
                 next_check = 0
             }
+            .Update => std.sync.Shared.with_mutex(board) { mut b => b.get_update = true }
             .SignIn { on } => {
                 remote.prefs.save(dir, remote.prefs.Prefs { sign_in: on, ..remote.prefs.load(dir) })
                 next_check = 0
@@ -166,7 +172,7 @@ fn stopped(board: std.sync.Shared<std.sync.Mutex<Board>>) -> bool {
 }
 
 fn show_code(board: std.sync.Shared<std.sync.Mutex<Board>>, dir: str, name: str, keys: remote.engine.Keys) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.share.Clip, std.tasks.Tasks }
     fails { remote.engine.Problem }
 {
     let code = remote.pairing.new_code() catch { _ => fail remote.engine.Problem.BadCode }
@@ -233,7 +239,7 @@ test "refreshing keeps known lights, adds new PCs and drops removed ones" {
 }
 
 fn connect(board: std.sync.Shared<std.sync.Mutex<Board>>, node: i64, dir: str, host_id: str)
-    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Viewer, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Viewer, remote.share.Clip, std.tasks.Tasks }
     fails { remote.engine.Problem }
 {
     for pc in remote.engine.load_saved(dir)? {

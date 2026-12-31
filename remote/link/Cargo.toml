@@ -1,6 +1,6 @@
 [package]
 name = "remote_link"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 
@@ -9,6 +9,9 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 iroh = "1.7"
+noq-proto = { version = "1.7", default-features = false }
+bytes = "1"
+reed-solomon-simd = "3.1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 
 [profile.release]

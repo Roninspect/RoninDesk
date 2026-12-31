@@ -1,0 +1,152 @@
+namespace remote.update
+
+/// Must be the same as in package.blood and setup.c.
+pub const VERSION: str = "0.4.0"
+const PAGE: str = "/repos/Roninspect/RoninDesk/releases/latest"
+const DAY_MS: u64 = 86_400_000
+
+/// Reads GitHub and starts the installer.
+pub shareable extern service Fetch {
+    fn read(host: [u8], path: [u8], mut out: [u8]) -> i64 = "up_read"
+    fn part() -> i64 = "up_part"
+    fn install(path: [u8], want: [u8], size: u64, run: u32) -> i64 = "up_install"
+}
+
+/// A release that is newer than this copy.
+@derive(Eq)
+pub struct Release {
+    version: str
+    sha: str
+    size: u64
+}
+
+/// `0.4.10` as three numbers. Anything else is not a version.
+fn numbers(v: str) -> Option<[u64; 3]> {
+    let parts = v.split(".")
+    if parts.len() != 3 { return .None }
+    let out: [u64; 3] = [0; 3]
+    for i in 0u64..3 {
+        if parts[i].len() == 0 || parts[i].len() > 5 { return .None }
+        for b in std.bytes.of_str(parts[i]) { if b < '0' || b > '9' { return .None } }
+        out[i] = (try std.num.parse_u64(parts[i])).ok() ?? 0
+    }
+    .Some(out)
+}
+
+pub fn is_newer(there: str, here: str) -> bool {
+    let .Some(a) = numbers(there) else { return false }
+    let .Some(b) = numbers(here) else { return false }
+    for i in 0u64..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+@derive(std.Json)
+struct Asset { name: str, size: u64, digest: str }
+
+@derive(std.Json)
+struct Page { tag_name: str, assets: Vec<Asset> }
+
+/// Finds the installer in GitHub's answer. Only a file with a checksum counts.
+pub fn read_page(text: str, here: str) -> Option<Release> {
+    let .Some(page) = (try std.json.decode<Page>(text)).ok() else { return .None }
+    if !page.tag_name.starts_with("v") { return .None }
+    let version = page.tag_name.replace("v", "")
+    if !is_newer(version, here) { return .None }
+    for a in page.assets {
+        if a.name != "RoninDesk.Setup.exe" || !a.digest.starts_with("sha256:") { continue }
+        let sha = a.digest.replace("sha256:", "")
+        if remote.trust.unhex(sha) is .None { continue }
+        return .Some(Release { version: move version, sha: move sha, size: a.size })
+    }
+    .None
+}
+
+/// Asks GitHub whether there is a newer version than `here`.
+pub fn look(here: str) -> Option<Release> needs { Fetch } {
+    let buf: Vec<u8> = Vec.filled(1_048_576, 0u8)
+    let n = Fetch.read(b"api.github.com", std.bytes.of_str(PAGE), mut buf)
+    if n <= 0 { return .None }
+    let .Some(text) = (try std.bytes.to_str(buf.view_of()[0..n.to_u64()])).ok() else { return .None }
+    read_page(text, here)
+}
+
+/// Downloads and checks the installer, then starts it unless `only_check`.
+pub fn install(r: Release, only_check: bool) -> i64 needs { Fetch } {
+    let .Some(sha) = remote.trust.unhex(r.sha) else { return -2 }
+    let path = "/Roninspect/RoninDesk/releases/download/v${r.version}/RoninDesk.Setup.exe"
+    Fetch.install(std.bytes.of_str(path), sha, r.size, if only_check { 0 } else { 1 })
+}
+
+/// Looks for a new version now and once a day, and installs it when asked to.
+pub fn work(board: std.sync.Shared<std.sync.Mutex<remote.desk.Board>>) needs { Fetch, std.sys.Clock, std.tasks.Tasks } {
+    let next = 0u64
+    while true {
+        let (quit, wanted) = (false, false)
+        let ready: Option<Release> = .None
+        std.sync.Shared.with_mutex(board) { mut b =>
+            quit = b.quit
+            wanted = b.get_update
+            b.get_update = false
+            ready = b.update.clone()
+        }
+        if quit { break }
+        let now = std.sys.Clock.now() / 1_000_000
+        if wanted && ready is .Some(r) {
+            fetch(board, r)
+        } else if now >= next {
+            next = now + DAY_MS
+            let found = look(VERSION)
+            // Without internet it tries again soon.
+            if found is .None { next = now + DAY_MS / 24 }
+            std.sync.Shared.with_mutex(board) { mut b => b.update = found.clone() }
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+fn fetch(board: std.sync.Shared<std.sync.Mutex<remote.desk.Board>>, r: Release) needs { Fetch, std.sys.Clock, std.tasks.Tasks } {
+    let over = std.sync.Atomic.new(false)
+    let result = 0i64
+    std.sync.Shared.with_mutex(board) { mut b => b.update_part = 0 }
+    scope {
+        let bar = fork {
+            while !over.load(.SeqCst) {
+                let part = Fetch.part()
+                std.sync.Shared.with_mutex(board) { mut b => b.update_part = part }
+                std.sys.Clock.sleep(std.time.millis(150))
+            }
+        }
+        result = install(r, false)
+        over.store(true, .SeqCst)
+        bar.join_ok()
+    }
+    std.sync.Shared.with_mutex(board) { mut b =>
+        b.update_part = -1
+        // When it worked, the installer closes this app in a moment.
+        if result == -1 { b.phase = remote.desk.Phase.Bad { text: "The update could not be downloaded. Try again." } }
+        if result == -2 { b.phase = remote.desk.Phase.Bad { text: "The download was not the right file, so it was thrown away." } }
+        if result == 0 { b.phase = remote.desk.Phase.Bad { text: "Windows did not allow the update." } }
+    }
+}
+
+test "only a higher version counts as new" {
+    assert is_newer("0.4.1", "0.4.0") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.99.99")
+    assert !is_newer("0.4.0", "0.4.0") && !is_newer("0.3.9", "0.4.0")
+    assert !is_newer("", "0.4.0") && !is_newer("9.9", "0.4.0") && !is_newer("9.9.9-x", "0.4.0") && !is_newer("9./../9.9", "0.4.0")
+}
+
+priv fn answer(tag: str, name: str, digest: str) -> str {
+    let q = "\""
+    "{${q}url${q}:${q}x${q},${q}tag_name${q}:$q$tag$q,${q}author${q}:{${q}id${q}:1},${q}assets${q}:[{${q}name${q}:$q$name$q,${q}size${q}:9,${q}digest${q}:$q$digest$q,${q}uploader${q}:{${q}id${q}:2}}],${q}body${q}:null}"
+}
+
+test "the installer is found in GitHub's answer, and only with a checksum" {
+    let sum = "3eb566204766ceab5e98a44446c4acce0d5fd8dd64dfe02bc1020b2020be2239"
+    let good = answer("v0.4.1", "RoninDesk.Setup.exe", "sha256:$sum")
+    assert read_page(good, "0.4.0") == .Some(Release { version: "0.4.1", sha: sum.clone(), size: 9 })
+    assert read_page(good, "0.4.1") is .None
+    assert read_page(answer("v0.4.1", "Other.exe", "sha256:$sum"), "0.4.0") is .None
+    assert read_page(answer("v0.4.1", "RoninDesk.Setup.exe", "sha256:12"), "0.4.0") is .None
+    assert read_page(answer("v0.4.1/../x", "RoninDesk.Setup.exe", "sha256:$sum"), "0.4.0") is .None
+    assert read_page("not json", "0.4.0") is .None
+}

@@ -2,11 +2,12 @@ namespace remote.media
 
 /// The screen, mouse and keyboard of this PC while it is being controlled.
 pub shareable extern service Host {
-    fn open(bitrate: u32, allow_hardware: u32, max_width: u32, fps: u32) -> i64 = "hs_open"
+    fn open(bitrate: u32, allow_hardware: u32, max_width: u32, fps: u32, allow_hevc: u32) -> i64 = "hs_open"
     fn frame(mut out: [u8], wait_ms: u32, key: u32, again: u32) -> i64 = "hs_frame"
     fn close() = "hs_close"
     fn bitrate(bits: u32) = "hs_bitrate"
     fn made_us() -> i64 = "hs_made_us"
+    fn hevc() -> i64 = "hs_hevc"
     fn move_to(x: u32, y: u32) -> i64 = "in_move"
     fn button(button: u32, down: u32) -> i64 = "in_button"
     fn wheel(amount: i32, sideways: u32) -> i64 = "in_wheel"
@@ -24,6 +25,11 @@ pub shareable extern service Viewer {
     fn chosen() -> i64 = "vw_chosen"
     fn numbers(fps: u32, delay_ms: u32, ping_ms: u32, direct: u32, kbps: u32, w: u32, h: u32) = "vw_numbers"
     fn shown() -> i64 = "vw_shown"
+    fn hevc() -> i64 = "vw_hevc"
+    fn lost() = "vw_lost"
+    fn active() -> i64 = "vw_active"
+    fn note(text: [u8], part: i32) = "vw_note"
+    fn files(mut out: [u8]) -> i64 = "vw_files"
 }
 
 pub const EVENT: u64 = 8

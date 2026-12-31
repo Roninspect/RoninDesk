@@ -20,6 +20,7 @@ pub enum Msg {
     Auto { host_id: str, on: bool }
     Share { on: bool }
     SignIn { on: bool }
+    Update
     Copy
     Paste
     Shut
@@ -43,6 +44,8 @@ pub struct Screen {
     moving: bool = true
     copy: bool = false
     paste: bool = false
+    update: Option<remote.update.Release> = .None
+    update_part: i64 = -1
     /// Ticks left to show that the code was copied.
     copied: i64 = 0
 }
@@ -170,6 +173,7 @@ fn body(s: Screen, mut v: ui.View<Msg>) {
     v.col("edge", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.col("body", ui.Box { gap: 12.0, pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 }, style: back }) { mut v =>
             note(mut v, s.phase)
+            if s.update is .Some(r) { if !connected(s) { update_row(mut v, r.version, s.update_part) } }
             main_part(s, mut v)
         }
     }
@@ -186,6 +190,18 @@ fn note(mut v: ui.View<Msg>, phase: remote.desk.Phase) {
         let st = v.style(ui.Style.plain().with_bg(ink(rgb)).with_corners(.Sharp))
         v.col("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st }) { mut v => v.decorative() }
         words(mut v, "t", text, 13.0, ui.FACE_REGULAR, remote.dither.PAPER)
+    }
+}
+
+fn update_row(mut v: ui.View<Msg>, version: str, part: i64) {
+    v.row("update", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        words(mut v, "t", "Version $version is ready", 13.0, ui.FACE_REGULAR, remote.dither.PAPER)
+        v.spacer("s", .Fill, .Hug)
+        if part < 0 {
+            slab(mut v, "go", "Update", .Fixed { pt: 92.0 }, 30.0, 13.0, remote.dither.CYAN, remote.dither.INK, Msg.Update)
+        } else {
+            slab(mut v, "go", if part < 1000 { "${part / 10}%" } else { "Starting" }, .Fixed { pt: 92.0 }, 30.0, 13.0, remote.dither.LINE, remote.dither.PAPER, Msg.Nothing)
+        }
     }
 }
 
@@ -280,6 +296,7 @@ pub fn update(mut s: Screen, move msg: Msg) -> remote.desk.Job {
         .Auto { host_id, on } => remote.desk.Job.Auto { host_id: move host_id, on }
         .Share { on } => remote.desk.Job.Share { on }
         .SignIn { on } => remote.desk.Job.SignIn { on }
+        .Update => remote.desk.Job.Update
         .AskCode => {
             s.asking = true
             s.code = ui.TextField { value: "" }
@@ -325,6 +342,8 @@ fn step(board: std.sync.Shared<std.sync.Mutex<remote.desk.Board>>, mut s: Screen
         }
         s.shared = b.shared
         s.sign_in = b.sign_in
+        s.update_part = b.update_part
+        if s.update != b.update { s.update = b.update.clone() }
         if s.phase != b.phase { s.phase = b.phase.clone() }
         if s.rows != b.rows { s.rows = b.rows.clone() }
     }

@@ -1,13 +1,17 @@
 namespace remote.session
 
 const FRAME_MAX: u64 = 16_777_216
+/// Room for the largest message next to the picture: a copied text.
+const NOTE_MAX: u64 = 65_536
 /// How often a still picture is sent again, to sharpen it.
 const POLISH: u64 = 8
 
 // Short messages next to the picture. Older copies of the app skip the ones
 // they do not know.
 //   to the controlled PC:  I input   F full picture   A picture shown   O options
-//   to the controlling PC: S stopped here   T numbers
+//                          V what this PC can show   G send me your copied files
+//   to the controlling PC: S stopped here   T numbers   G answer about the files
+//   both ways:             C a copied item
 
 priv fn micros() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000 }
 
@@ -30,17 +34,23 @@ priv fn note(kind: u8, parts: [u32]) -> Vec<u8> {
 
 /// Shares this PC's screen with a caller that was already let in, until either
 /// side ends it.
-pub fn share(peer: i64, look_only: bool) needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Clock, std.tasks.Tasks } {
+pub fn share(peer: i64, look_only: bool) needs { remote.link.Wire, remote.media.Host, remote.share.Clip, remote.setup.Sign, std.sys.Clock, std.tasks.Tasks } {
     remote.setup.Sign.show()
+    let modern = remote.link.Wire.modern(peer) == 1
     let want_key = std.sync.Atomic.new(true)
+    let want_files = std.sync.Atomic.new(false)
+    // Whether the caller can show H.265: 0 not said yet, 1 no, 2 yes.
+    let shows = std.sync.Atomic.new(if modern { 0i64 } else { 1 })
     let over = std.sync.Atomic.new(false)
     let pace = std.sync.Shared.new_mutex(remote.pace.fresh())
     defer std.sync.Shared.release_mutex(move pace)
     scope {
-        let hands = fork { obey(peer, look_only, pace, want_key, over) }
-        show(peer, pace, want_key, over)
+        let hands = fork { obey(peer, look_only, pace, want_key, want_files, shows, over) }
+        let clerk = fork { if modern && !look_only { trade_there(peer, want_files, over) } }
+        show(peer, pace, want_key, shows, over)
         over.store(true, .SeqCst)
         hands.join_ok()
+        clerk.join_ok()
     }
     let _ = remote.media.Host.release()
     if remote.setup.Sign.stopped() != 0 {
@@ -54,10 +64,10 @@ pub fn share(peer: i64, look_only: bool) needs { remote.link.Wire, remote.media.
 }
 
 /// Plays the caller's mouse and keyboard, and notes what it reports.
-fn obey(peer: i64, look_only: bool, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>)
-    needs { remote.link.Wire, remote.media.Host, std.sys.Clock }
+fn obey(peer: i64, look_only: bool, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, want_files: std.sync.Atomic<bool>, shows: std.sync.Atomic<i64>, over: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Host, remote.share.Clip, std.sys.Clock }
 {
-    let buf: Vec<u8> = Vec.filled(8192, 0u8)
+    let buf: Vec<u8> = Vec.filled(NOTE_MAX, 0u8)
     while !over.load(.SeqCst) {
         let n = remote.link.Wire.recv(peer, remote.link.CONTROL, mut buf, 200)
         if n < 0 { break }
@@ -71,6 +81,9 @@ fn obey(peer: i64, look_only: bool, pace: std.sync.Shared<std.sync.Mutex<remote.
         if msg[0] == 'O' && get(msg, 1) is .Some(fps) && get(msg, 5) is .Some(quality) {
             std.sync.Shared.with_mutex(pace) { mut p => remote.pace.choose(mut p, fps, quality) }
         }
+        if msg[0] == 'V' && get(msg, 1) is .Some(can) { shows.store(if can % 2 == 1 { 2 } else { 1 }, .SeqCst) }
+        if msg[0] == 'G' { want_files.store(true, .SeqCst) }
+        if msg[0] == 'C' && !look_only { let _ = remote.share.Clip.write(msg[1..]) }
         if msg[0] != 'I' || look_only { continue }
         let at = 1u64
         while at + remote.media.EVENT <= msg.len() {
@@ -81,7 +94,29 @@ fn obey(peer: i64, look_only: bool, pace: std.sync.Shared<std.sync.Mutex<remote.
     over.store(true, .SeqCst)
 }
 
-fn show(peer: i64, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>)
+/// The controlled PC's side of copying and files.
+fn trade_there(peer: i64, want_files: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>) needs { remote.link.Wire, remote.share.Clip, std.sys.Clock } {
+    remote.share.Clip.start(1)
+    let room: Vec<u8> = Vec.filled(remote.share.PATHS, 0u8)
+    let next_look = 0u64
+    while !over.load(.SeqCst) {
+        let now = micros()
+        // Somebody may sign in or out while the screen is being shown.
+        if now >= next_look {
+            let _ = remote.share.open_inbox(peer, false)
+            next_look = now + 3_000_000
+        }
+        if remote.share.send_small(peer) { remote.share.send_big(peer) }
+        if want_files.swap(false, .SeqCst) { remote.engine.say(peer, note('G', [remote.share.send_copied(peer)])) }
+        let going = remote.share.going(remote.link.Wire.files_look(peer), true)
+        // It hands over each delivery only once.
+        if going.state == 2 { remote.share.offer_landed(peer, mut room) }
+        if !remote.share.take_big(peer, 100) { break }
+    }
+    remote.share.close_inbox(peer)
+}
+
+fn show(peer: i64, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want_key: std.sync.Atomic<bool>, shows: std.sync.Atomic<i64>, over: std.sync.Atomic<bool>)
     needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Clock }
 {
     let buf: Vec<u8> = Vec.filled(FRAME_MAX, 0u8)
@@ -92,6 +127,8 @@ fn show(peer: i64, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want
     let next_picture = 0u64
     let last_settle = micros()
     let last_open = 0u64
+    let codec = 0i64
+    let began = micros()
     while !over.load(.SeqCst) && remote.setup.Sign.stopped() == 0 {
         let now = micros()
         if now >= last_settle + 500_000 {
@@ -118,18 +155,26 @@ fn show(peer: i64, pace: std.sync.Shared<std.sync.Mutex<remote.pace.Pace>>, want
         if want_rate != rate && open { remote.media.Host.bitrate(want_rate) }
         rate = want_rate
         // A new size needs a fresh start, so only a choice made by hand is instant.
-        let by_hand = want_fps != fps || want_quality != quality
+        let want_codec = shows.load(.SeqCst)
+        if want_codec == 0 && now < began + 1_000_000 {
+            std.sys.Clock.sleep(std.time.millis(2))
+            continue
+        }
+        let by_hand = want_fps != fps || want_quality != quality || want_codec != codec
         if by_hand || (want_wide != wide && now > last_open + 10_000_000) {
             fps = want_fps
             quality = want_quality
             wide = want_wide
+            codec = want_codec
             if open { remote.media.Host.close() }
             open = false
         }
         if !open {
             // Also lost at the sign-in screen, a UAC prompt or a new resolution.
-            size = remote.media.Host.open(rate, 1, wide, fps)
+            size = remote.media.Host.open(rate, 1, wide, fps, if codec == 2 { 1 } else { 0 })
             open = size > 0
+            let hevc = open && remote.media.Host.hevc() == 1
+            std.sync.Shared.with_mutex(pace) { mut p => p.hevc = hevc }
             last_open = micros()
             want_key.store(true, .SeqCst)
             if !open {
@@ -179,14 +224,18 @@ pub enum Ended { ClosedHere, StoppedThere, Refused, Busy, Unreachable, NoWindow 
 /// Controls a saved PC in its own window until that window is closed. When the
 /// connection drops, the window stays and it keeps trying to get back.
 pub fn control(node: i64, host_id: [u8; 32], name: str, dir: str) -> Ended
-    needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+    needs { remote.link.Wire, remote.media.Viewer, remote.share.Clip, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
 {
+    // The first time this takes a moment, so it is done before calling.
+    let _ = remote.media.Viewer.hevc()
     let peer = call(node, host_id) catch { e => return e }
     if remote.media.Viewer.open(std.bytes.of_str(name)) != 1 {
         remote.link.Wire.close(peer)
         return Ended.NoWindow
     }
     defer remote.media.Viewer.close()
+    // What was copied before connecting can be pasted there too.
+    remote.share.Clip.start(0)
     let p = remote.prefs.load(dir)
     remote.media.Viewer.choose(p.fps, p.quality, if p.numbers { 1 } else { 0 })
     while true {
@@ -216,10 +265,11 @@ fn window_gone() -> bool needs { remote.media.Viewer } {
     remote.media.Viewer.input(mut scrap, 0) < 0
 }
 
-fn call(node: i64, host_id: [u8; 32]) -> i64 needs { remote.link.Wire } fails { Ended } {
+fn call(node: i64, host_id: [u8; 32]) -> i64 needs { remote.link.Wire, remote.media.Viewer } fails { Ended } {
     let peer = remote.link.Wire.connect(node, host_id, 8000)
     if peer <= 0 { fail Ended.Unreachable }
     remote.engine.say(peer, remote.link.pack_hello(remote.link.Hello.Control))
+    if remote.link.Wire.modern(peer) == 1 { remote.engine.say(peer, note('V', [remote.media.Viewer.hevc().to_u32()])) }
     match remote.engine.answer(peer, 5000) {
         .Some(.Ready { .. }) => { return peer }
         .Some(.Busy { .. }) => {
@@ -238,18 +288,30 @@ fn call(node: i64, host_id: [u8; 32]) -> i64 needs { remote.link.Wire } fails { 
 }
 
 /// Returns why it ended, or nothing when the line dropped.
-fn watch(peer: i64) -> Option<Ended> needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock, std.tasks.Tasks } {
+fn watch(peer: i64) -> Option<Ended> needs { remote.link.Wire, remote.media.Viewer, remote.share.Clip, std.sys.Clock, std.tasks.Tasks } {
+    let modern = remote.link.Wire.modern(peer) == 1
+    let big = std.sync.Atomic.new(false)
     let over = std.sync.Atomic.new(false)
     let closed = std.sync.Atomic.new(false)
     let stopped = std.sync.Atomic.new(false)
     scope {
-        let hands = fork { send_input(peer, over, closed, stopped) }
+        let hands = fork { send_input(peer, modern, big, over, closed, stopped) }
+        let clerk = fork { if modern { trade_here(peer, big, over) } }
         let count = 0u32
+        let asked = false
         let buf: Vec<u8> = Vec.filled(FRAME_MAX, 0u8)
         while !over.load(.SeqCst) {
             let n = remote.link.Wire.recv(peer, remote.link.VIDEO, mut buf, 200)
+            if n == remote.link.SKIPPED {
+                count += 1
+                remote.media.Viewer.lost()
+                if !asked { let _ = remote.link.Wire.send(peer, remote.link.CONTROL, b"F") }
+                asked = true
+                continue
+            }
             if n < 0 { break }
             if n == 0 { continue }
+            asked = false
             let r = remote.media.Viewer.frame(buf.view_of()[0..n.to_u64()])
             count += 1
             let _ = remote.link.Wire.send(peer, remote.link.CONTROL, note('A', [count]))
@@ -259,15 +321,62 @@ fn watch(peer: i64) -> Option<Ended> needs { remote.link.Wire, remote.media.View
         }
         over.store(true, .SeqCst)
         hands.join_ok()
+        clerk.join_ok()
     }
     if closed.load(.SeqCst) { return .Some(Ended.ClosedHere) }
     if stopped.load(.SeqCst) { return .Some(Ended.StoppedThere) }
     .None
 }
 
-fn send_input(peer: i64, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>)
-    needs { remote.link.Wire, remote.media.Viewer, std.sys.Clock }
+/// The controlling PC's side of copying and files.
+fn trade_here(peer: i64, big: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Viewer, remote.share.Clip }
 {
+    let paths: Vec<u8> = Vec.filled(1_048_576, 0u8)
+    let (sending, getting) = (remote.share.Going {}, remote.share.Going {})
+    while !over.load(.SeqCst) {
+        if big.swap(false, .SeqCst) { remote.share.send_big(peer) }
+        let n = remote.media.Viewer.files(mut paths)
+        if n > 0 {
+            if remote.link.Wire.files_send(peer, paths.view_of()[0..n.to_u64()], 0) == 1 {
+                sending = remote.share.Going {}
+            } else {
+                tell("Wait until the other files are done.")
+            }
+        }
+        if n == -2 {
+            tell("Asking the other PC...")
+            if remote.share.open_inbox(peer, true) {
+                getting = remote.share.Going {}
+                remote.engine.say(peer, b"G")
+            }
+        }
+        if n == -3 { remote.link.Wire.files_cancel(peer) }
+        if n == -5 { tell("Too many at once. Send their folder instead.") }
+        if n == -4 { tell("Copy files on this PC first, then send.") }
+        sending = remote.share.follow(peer, sending, false)
+        getting = remote.share.follow(peer, getting, true)
+        if !remote.share.take_big(peer, 100) { break }
+    }
+    if sending.state == 1 || getting.state == 1 { tell("Disconnected before the files were done.") }
+}
+
+fn tell(text: str) needs { remote.media.Viewer } { remote.media.Viewer.note(std.bytes.of_str(text), -1) }
+
+/// The other PC cannot send its copied files. It says why.
+fn no_files(peer: i64, why: u32) needs { remote.link.Wire, remote.media.Viewer } {
+    if why == remote.share.SENDING { return }
+    remote.share.close_inbox(peer)
+    tell(if why == remote.share.NOBODY_HERE { "Nobody is signed in on the other PC." }
+        else if why == remote.share.BUSY { "Wait until the other files are done." }
+        else { "Copy files on the other PC first." })
+}
+
+fn send_input(peer: i64, modern: bool, big: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>)
+    needs { remote.link.Wire, remote.media.Viewer, remote.share.Clip, std.sys.Clock }
+{
+    let word: Vec<u8> = Vec.filled(NOTE_MAX, 0u8)
+    let can = remote.media.Viewer.hevc()
     let buf: Vec<u8> = Vec.filled(4096, 0u8)
     let told = -1i64
     let (last, shown) = (micros(), remote.media.Viewer.shown())
@@ -275,7 +384,6 @@ fn send_input(peer: i64, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bo
     // Trip and picture time in microseconds, kbit/s, width, height.
     let t: [u32; 5] = [0; 5]
     while !over.load(.SeqCst) {
-        let word: [u8; 64] = [0; 64]
         let got = remote.link.Wire.recv(peer, remote.link.CONTROL, mut word, 0)
         if got > 0 && word[0] == 'S' {
             stopped.store(true, .SeqCst)
@@ -284,6 +392,13 @@ fn send_input(peer: i64, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bo
         if got == 21 && word[0] == 'T' {
             for i in 0u64..5 { t[i] = get(word, 1 + i * 4) ?? 0 }
         }
+        if got > 1 && word[0] == 'C' { let _ = remote.share.Clip.write(word.view_of()[1..got.to_u64()]) }
+        if got == 5 && word[0] == 'G' { no_files(peer, get(word, 1) ?? 0) }
+        if modern && remote.media.Viewer.hevc() != can {
+            can = remote.media.Viewer.hevc()
+            remote.engine.say(peer, note('V', [can.to_u32()]))
+        }
+        if !modern && remote.media.Viewer.files(mut buf) != 0 { tell("Update RoninDesk on the other PC first.") }
         let chosen = remote.media.Viewer.chosen() % 65536
         if chosen != told {
             told = chosen
@@ -307,6 +422,8 @@ fn send_input(peer: i64, over: std.sync.Atomic<bool>, closed: std.sync.Atomic<bo
             closed.store(true, .SeqCst)
             break
         }
+        // Before the keys, so that a paste over there finds it.
+        if modern && remote.media.Viewer.active() == 1 && remote.share.send_small(peer) { big.store(true, .SeqCst) }
         if n == 0 { continue }
         let msg: Vec<u8> = b"I"
         for i in 0u64..n.to_u64() { msg.push(buf[i]) }
@@ -325,7 +442,7 @@ test "numbers survive the trip, and short messages are dropped" {
 /// The always-running side. One worker answers every call at once, the other
 /// runs the single live session, so "in use" is answered during a session too.
 pub fn serve(dir: str, node: i64, name: str, look_only: bool)
-    needs { remote.link.Wire, remote.media.Host, remote.setup.Sign, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    needs { remote.link.Wire, remote.media.Host, remote.share.Clip, remote.setup.Sign, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
 {
     let guest = std.sync.Atomic.new(0i64)
     scope {

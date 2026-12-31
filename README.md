@@ -20,36 +20,17 @@ It is written in [Blood](https://blood-lang.org), a new language that compiles t
 
 ## Why it is different
 
-### ⚡ Built for speed: low latency, up to 60 fps
-
-Everything between your hand and the other screen is made to be short:
-
-- **Native code, no browser inside.** The whole setup file is 9 MB.
-- **The graphics card does the heavy work.** The screen is captured there and, where the card supports it, compressed there too.
-- **Your mouse and keyboard go first.** They never wait behind the video.
-- **Never plays catch-up.** On a slow line it skips old frames and shows you what is happening *now*.
-- **Up to 60 frames a second**, with quality that adjusts itself to your line.
-
-> **14 ms** from screen to screen at **60 fps** in 1920 x 1080. Measured with both ends on one PC, so your network's own delay comes on top. You see your real number live, in the bar at the top.
-
-### 🔒 Peer-to-peer: a private line, not a phone number
-
-Most remote desktop apps give your PC an ID number. Anyone who has it can knock, and a password or an Accept button has to stop them.
-
-RoninDesk has no number. When you pair, your two PCs swap **cryptographic keys**, and from then on the key *is* the address:
-
-1. **No guessing.** Your PC does not search the network or try addresses. It asks for one exact key, and only the PC that holds it can answer.
-2. **The straightest path.** iroh opens a direct, encrypted peer-to-peer line between the two, even through home routers (NAT), with no port forwarding. If a network blocks that, an encrypted relay carries it, and it moves to a direct line when it can.
-3. **Strangers get nothing.** A PC you did not pair is refused before it sees a single pixel.
-
-It is the idea behind a private network like Tailscale, built into the app, for just your PCs.
-
-### 🎯 Made for your own PCs
-
-- **Pair once.** One short code, one time.
-- **Unattended access.** Nobody has to be at your other PC. It lets you in by itself, also after a restart.
-- **See before you connect.** It shows whether your other PC is online.
-- **You can tell at a glance.** The moving background is grey, and bursts into colour once you are connected.
+- **Fast:** up to 60 frames a second, with your graphics card doing the heavy work
+- **Low delay:** 14 ms from screen to screen (measured on one PC, without network delay)
+- **Private:** an encrypted line between your PCs, direct when possible, with no public ID to dial
+- **Pair once:** one short code, then your PCs know each other
+- **Unattended:** nobody has to be at the other PC, also after a restart
+- **Shared clipboard:** copy on one PC, paste on the other
+- **File transfer:** drop files or folders on the window to send them
+- **Good on bad lines:** small losses are repaired instead of freezing the picture
+- **H.265 video:** used when both PCs support it, otherwise H.264
+- **One-click updates:** a button appears when a new version is out
+- **Small:** a 9 MB setup file, native code, no browser inside
 
 ## RoninDesk, RustDesk or AnyDesk?
 
@@ -61,9 +42,10 @@ Looking for an AnyDesk, TeamViewer or RustDesk alternative? They are bigger and 
 | **How you reach a PC** | Pair once, then its key is the address | An ID number, plus a password or an Accept button |
 | **Who can try to connect** | Only PCs you paired | Anyone who has the ID |
 | **Works on** | Windows | Windows, Mac, Linux and phones |
-| **Clipboard, sound, files** | Not yet | Yes |
+| **Shared clipboard and file transfer** | Yes | Yes |
+| **Sound** | Not yet | Yes |
 
-**Choose RoninDesk** if you have two Windows PCs and want a direct, private connection without IDs or accounts. **Choose the others** if you need a Mac or a phone, want to send files, or help friends with their PC.
+**Choose RoninDesk** if you have two Windows PCs and want a direct, private connection without IDs or accounts. **Choose the others** if you need a Mac or a phone, want sound, or help friends with their PC.
 
 ## Get started
 
@@ -107,7 +89,7 @@ Press **F11** for full screen. While the other PC's window is active, all keys g
 
 Click the small bar at the top of the screen window to open the options:
 
-<p align="center"><img src="docs/5-options.png" width="425" alt="The options: network, data, picture, quality, frames a second, keep numbers on, full screen, disconnect"></p>
+<p align="center"><img src="docs/5-options.png" width="425" alt="The options: network, data, picture, quality, frames a second, keep numbers on, send and get copied files, full screen, disconnect"></p>
 
 | Option | Choose |
 |---|---|
@@ -115,6 +97,19 @@ Click the small bar at the top of the screen window to open the options:
 | **Frames a second** | **60** is smoother. **30** uses less data |
 | **Keep numbers on** | **On** keeps the speed and delay in view |
 | **Disconnect** | Ends the connection |
+
+### Copy and paste
+
+Copy text or a picture on one PC and paste it on the other. It works in both directions, by itself, while you are connected and using the other PC's window.
+
+### Send files and folders
+
+| To do this | Do this |
+|---|---|
+| **Send** | Drop files or folders on the other PC's window. Or copy them on your PC, open the options and press **Send copied files** |
+| **Get** | Copy them on the other PC, open the options and press **Get copied files** |
+
+They land in **Downloads → RoninDesk**, and are ready to paste with **Ctrl+V** as well. The bar at the top shows how far it is, with a **Stop** button.
 
 If the line drops, leave the window open: it keeps trying to get back.
 
@@ -130,6 +125,7 @@ If the line drops, leave the window open: it keeps trying to get back.
 | **Let in is set up but stopped** | On that PC, turn **Let my other PC in** off, then on |
 | The code is not accepted | Codes run out after 10 minutes. Press **Show a code** for a new one and leave it on screen until the PCs are paired |
 | The window disappeared | Closing it only puts it away. Look for the icon next to the clock, under the **^** arrow |
+| **Update RoninDesk on the other PC first** | Files and the shared clipboard need version 0.4.0 or newer on both PCs |
 
 Still stuck? [Open an issue](../../issues) and say what you see on both PCs.
 
@@ -143,6 +139,9 @@ RoninDesk does not use the Remote Desktop feature of Windows, which only lets yo
 
 **Can I use it to help someone else?**
 It is not made for that. A paired PC can be controlled whenever it lets others in, so only pair PCs that are yours.
+
+**How do I update it?**
+When a new version is out, the app shows an **Update** button. Press it and choose **Yes** when Windows asks. Do this on both PCs. Version 0.3.1 does not have the button yet, so install 0.4.0 by hand once.
 
 **Can it wake a sleeping PC?**
 No. For a PC you want to reach at any time, turn off sleep in Windows' power settings.
@@ -160,6 +159,8 @@ In Windows, go to **Settings → Apps → Installed apps → RoninDesk → Unins
 
 - Only PCs you paired can get in. This is checked on every connection with secret keys that never leave your PC.
 - Everything sent between your PCs is encrypted, also when it goes through a relay.
+- While you are connected, what you copy on one PC is sent to the other, also passwords. A paired PC can also put files in your Downloads folder.
+- The app asks GitHub once a day whether there is a new version. It only installs one when you press **Update**, and only if the file matches the checksum GitHub lists for it.
 - To find each other, your PCs use the public servers of the [iroh](https://github.com/n0-computer/iroh) project. Those servers see connection details such as IP addresses, but not your screen.
 
 > [!WARNING]
@@ -167,7 +168,7 @@ In Windows, go to **Settings → Apps → Installed apps → RoninDesk → Unins
 
 ## Not there yet
 
-- Shared clipboard, sound, file transfer and a second monitor
+- Sound and a second monitor
 - Not fully tested: the Windows sign-in screen, very slow lines, and uninstalling
 
 ## Build it yourself
@@ -183,6 +184,6 @@ This makes `RoninDesk Setup.exe`. The first time takes about 5 minutes. To run t
 | Folder | What is in it |
 |---|---|
 | `remote/app/src` | The app: window, pairing, connection and background (Blood) |
-| `remote/app/native` | Screen capture, video, mouse and keyboard, tray and service (C) |
-| `remote/link` | The encrypted connection, built on iroh (Rust) |
+| `remote/app/native` | Screen capture, video, mouse and keyboard, clipboard, updates, tray and service (C) |
+| `remote/link` | The encrypted connection, loss repair and file transfer, built on iroh (Rust) |
 | `remote/setup` | The installer (C) |

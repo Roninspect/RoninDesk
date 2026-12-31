@@ -22,7 +22,7 @@
 #define KEYS L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
 #endif
 #define SERVICE L"RemoteHost"
-#define VERSION L"0.3.1"
+#define VERSION L"0.4.0"
 #define GO 100
 
 static wchar_t dir[MAX_PATH], exe[MAX_PATH + 16], menu[MAX_PATH + 16], desk[MAX_PATH + 16], why[600];
@@ -198,6 +198,8 @@ static int install(void) {
 
 // ---- the pages -------------------------------------------------------------
 
+static int quick;     // started by the app's own Update button: nothing to ask
+
 static void page(HWND h, int which);
 
 static DWORD WINAPI work(void *unused) {
@@ -213,7 +215,7 @@ static DWORD WINAPI work(void *unused) {
 static HRESULT CALLBACK on_page(HWND h, UINT what, WPARAM w, LPARAM l, LONG_PTR which) {
     (void)l;
     if (which == 1 && what == TDN_BUTTON_CLICKED && w == GO) { page(h, 2); return S_FALSE; }
-    if (which == 2 && what == TDN_NAVIGATED) {
+    if (which == 2 && (what == TDN_NAVIGATED || (quick && what == TDN_CREATED))) {
         SendMessageW(h, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
         SendMessageW(h, TDM_ENABLE_BUTTON, IDCANCEL, FALSE);
         box = h;
@@ -221,6 +223,7 @@ static HRESULT CALLBACK on_page(HWND h, UINT what, WPARAM w, LPARAM l, LONG_PTR 
         if (t) CloseHandle(t);
     }
     if (which == 2 && what == TDN_BUTTON_CLICKED) return S_FALSE;
+    if (which == 3 && what == TDN_NAVIGATED && quick) PostMessageW(h, TDM_CLICK_BUTTON, IDOK, 0);
     if (which == 3 && what == TDN_VERIFICATION_CLICKED) open_after = (int)w;
     return S_OK;
 }
@@ -274,11 +277,12 @@ static void page(HWND h, int which) {
 int WINAPI wWinMain(HINSTANCE me, HINSTANCE before, wchar_t *args, int show) {
     TASKDIALOGCONFIG c;
     int pressed = 0;
-    (void)me; (void)before; (void)args; (void)show;
+    (void)me; (void)before; (void)show;
     if (!find_places()) return 1;
     had_it = GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES;
     had_old = GetFileAttributesW(old_exe) != INVALID_FILE_ATTRIBUTES;
-    fill(&c, 1);
+    quick = had_it && wcsstr(args, L"/update") != NULL;
+    fill(&c, quick ? 2 : 1);
     if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL))) return 1;
     if (pressed != IDOK || !open_after) return 0;
 #ifndef TRIAL

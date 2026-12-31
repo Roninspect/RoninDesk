@@ -18,7 +18,7 @@
 <meta property="og:image:alt" content="RoninDesk: see and control your other PC. Pair once, then just connect.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="site.css">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"RoninDesk","description":"Fast peer-to-peer remote desktop for your own Windows PCs. No account, no ID number. Pair once, then connect over a direct, encrypted line.","url":"https://roninspect.github.io/RoninDesk/","image":"https://roninspect.github.io/RoninDesk/banner.png","screenshot":"https://roninspect.github.io/RoninDesk/4-connected.png","operatingSystem":"Windows 11","applicationCategory":"UtilitiesApplication","softwareVersion":"0.3.1","fileSize":"9 MB","downloadUrl":"https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe","sameAs":"https://github.com/Roninspect/RoninDesk","author":{"@type":"Person","name":"Roninspect","url":"https://github.com/Roninspect"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"RoninDesk","description":"Fast peer-to-peer remote desktop for your own Windows PCs. No account, no ID number. Pair once, then connect over a direct, encrypted line.","url":"https://roninspect.github.io/RoninDesk/","image":"https://roninspect.github.io/RoninDesk/banner.png","screenshot":"https://roninspect.github.io/RoninDesk/4-connected.png","operatingSystem":"Windows 11","applicationCategory":"UtilitiesApplication","softwareVersion":"0.4.0","fileSize":"9 MB","downloadUrl":"https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe","sameAs":"https://github.com/Roninspect/RoninDesk","author":{"@type":"Person","name":"Roninspect","url":"https://github.com/Roninspect"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
 <script src="site.js" defer></script>
 </head>
 <body>
@@ -35,7 +35,7 @@
     <h1>Peer-to-peer remote desktop for your own Windows PCs</h1>
     <p>Pair your two PCs once. From then on they know each other, and you just connect.</p>
     <div class="row"><a class="slab go" href="https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe">Download for Windows</a><a class="slab" href="https://github.com/Roninspect/RoninDesk">See the code</a></div>
-    <p class="mono">Version 0.3.1, 9 MB, 64-bit Windows</p>
+    <p class="mono">Version 0.4.0, 9 MB, 64-bit Windows</p>
   </div>
   <div class="app">
     <div class="window" role="group" aria-label="A demo of the RoninDesk window">
@@ -79,11 +79,12 @@
       <ul class="plain">
         <li><b>Your mouse and keyboard go first.</b> They never wait behind the video.</li>
         <li><b>It never plays catch-up.</b> On a slow line it skips old frames and shows you what is happening now.</li>
-        <li><b>The graphics card does the heavy work.</b> It captures the screen and, where it can, compresses it too.</li>
+        <li><b>It keeps moving on a bad line.</b> Spare data travels along, so small losses are repaired instead of freezing the screen.</li>
+        <li><b>The graphics card does the heavy work.</b> It captures the screen and, where it can, compresses it too, as H.265 when both PCs can.</li>
         <li><b>Native code, no browser inside.</b> Written in <a href="https://blood-lang.org">Blood</a>, C and Rust.</li>
       </ul>
     </div>
-    <img src="5-options.png" width="425" height="390" loading="lazy" alt="RoninDesk options while connected: 62 fps, 14 ms, direct, with choices for quality and frames a second">
+    <img src="5-options.png" width="425" height="443" loading="lazy" alt="RoninDesk options while connected: speed, delay, H.265 picture, choices for quality and frames a second, and buttons to send and get copied files">
   </div>
 </section>
 
@@ -110,7 +111,8 @@
         <tr><th scope="row">How you reach a PC</th><td>Pair once, then its key is the address</td><td>An ID number, plus a password or an Accept button</td></tr>
         <tr><th scope="row">Who can try to connect</th><td>Only PCs you paired</td><td>Anyone who has the ID</td></tr>
         <tr><th scope="row">Works on</th><td>Windows</td><td>Windows, Mac, Linux and phones</td></tr>
-        <tr><th scope="row">Clipboard, sound, files</th><td>Not yet</td><td>Yes</td></tr>
+        <tr><th scope="row">Shared clipboard and file transfer</th><td>Yes</td><td>Yes</td></tr>
+        <tr><th scope="row">Sound</th><td>Not yet</td><td>Yes</td></tr>
       </tbody>
     </table></div>
   </div>
@@ -121,6 +123,8 @@
     <h2>Questions</h2>
     <details><summary>Do both PCs need to be on the same Wi-Fi?</summary><p>No. They can be on different networks in different places. Both just need internet.</p></details>
     <details><summary>Do I need Windows Pro?</summary><p>RoninDesk does not use the Remote Desktop feature of Windows, which only lets you into Pro editions, so it should not matter. It has been tested on Windows 11 Pro, not on Home yet.</p></details>
+    <details><summary>Can I copy and paste, and send files?</summary><p>Yes, in both directions. Copy text or a picture on one PC and paste it on the other. Drop files or folders on the other PC’s window to send them, or use “Get copied files” to fetch some. Both PCs need version 0.4.0 or newer.</p></details>
+    <details><summary>How do I update it?</summary><p>The app asks GitHub once a day whether there is a new version, and then shows an Update button. Nothing is installed until you press it. Version 0.3.1 does not have the button yet, so install 0.4.0 by hand once.</p></details>
     <details><summary>Does somebody have to accept the connection?</summary><p>No. Once you switch on “Let my other PC in”, that PC can be reached whenever it is on, also after a restart. While it is being controlled it shows a small sign saying so.</p></details>
     <details><summary>Can it wake a sleeping PC?</summary><p>No. For a PC you want to reach at any time, turn off sleep in Windows’ power settings.</p></details>
     <details><summary>Why does Windows warn me about the download?</summary><p>The file is not signed, so Windows does not know the publisher. If it says “Windows protected your PC”, choose More info, then Run anyway. The source code is on GitHub if you want to look first.</p></details>

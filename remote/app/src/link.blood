@@ -12,12 +12,22 @@ pub shareable extern service Wire {
     fn video_ready(peer: i64) -> i64 = "rl_video_ready"
     fn recv(peer: i64, channel: u32, mut out: [u8], timeout_ms: u32) -> i64 = "rl_recv"
     fn info(peer: i64) -> i64 = "rl_info"
+    fn modern(peer: i64) -> i64 = "rl_modern"
+    fn copy_wait(peer: i64, timeout_ms: u32) -> i64 = "rl_copy_wait"
+    fn files_accept(peer: i64, dir: [u8], person: i64, once: u32) -> i64 = "rl_files_accept"
+    fn files_send(peer: i64, paths: [u8], person: i64) -> i64 = "rl_files_send"
+    fn files_look(peer: i64) -> i64 = "rl_files_look"
+    fn files_text(peer: i64, what: u32, mut out: [u8]) -> i64 = "rl_files_text"
+    fn files_cancel(peer: i64) = "rl_files_cancel"
     fn close(peer: i64) = "rl_close"
     fn stop(node: i64) = "rl_stop"
 }
 
 pub const CONTROL: u32 = 0
 pub const VIDEO: u32 = 1
+pub const BULK: u32 = 2
+/// What `recv` returns on VIDEO for each picture that is lost for good.
+pub const SKIPPED: i64 = -5
 const MAX_NAME: u64 = 64
 
 /// What a PC tells the other one about itself. The host key only ever answers

@@ -1,6 +1,6 @@
 Package {
     name: "remote"
-    version: "0.3.1"
+    version: "0.4.0"
     entry: "remote.main.main"
     src: "src"
     deps: [
@@ -9,13 +9,13 @@ Package {
     ]
     windows: Windows { icon: "res/app.ico", product: "RoninDesk", description: "RoninDesk" }
     ffi: Ffi {
-        symbols: ["rl_*", "hs_*", "in_*", "vw_*", "sv_*", "bn_*", "tr_*"]
+        symbols: ["rl_*", "hs_*", "in_*", "vw_*", "sv_*", "bn_*", "tr_*", "sh_*", "up_*"]
         windows: Link {
-            c_sources: ["native/host_win.c", "native/viewer_win.c", "native/service_win.c", "native/tray_win.c"]
+            c_sources: ["native/host_win.c", "native/viewer_win.c", "native/service_win.c", "native/tray_win.c", "native/share_win.c", "native/update_win.c"]
             c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-D_CRT_SECURE_NO_WARNINGS"]
             lib_dirs: ["vendor/lib"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
-            libs: ["remote_link", "libvcruntime", "legacy_stdio_definitions", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization", "user32", "gdi32", "dwmapi", "d3d11", "dxgi", "dxguid", "mfplat", "mf", "mfuuid", "wmcodecdspuuid", "ole32", "oleaut32", "strmiids", "winmm", "shell32", "wtsapi32"]
+            libs: ["remote_link", "libvcruntime", "legacy_stdio_definitions", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization", "user32", "gdi32", "dwmapi", "d3d11", "dxgi", "dxguid", "mfplat", "mf", "mfuuid", "wmcodecdspuuid", "ole32", "oleaut32", "strmiids", "winmm", "shell32", "wtsapi32", "windowscodecs", "winhttp"]
         }
     }
 }

@@ -1,0 +1,167 @@
+namespace remote.share
+
+/// Copied items and received files on this PC.
+pub shareable extern service Clip {
+    fn start(known: u32) = "sh_start"
+    fn news() -> i64 = "sh_news"
+    fn read(mut out: [u8]) -> i64 = "sh_read"
+    fn write(data: [u8]) -> i64 = "sh_write"
+    fn copied_files(mut out: [u8]) -> i64 = "sh_copied_files"
+    fn offer_files(paths: [u8]) -> i64 = "sh_offer_files"
+    fn person() -> i64 = "sh_person"
+    fn person_done(person: i64) = "sh_person_done"
+    fn inbox(person: i64, mut out: [u8]) -> i64 = "sh_inbox"
+}
+
+/// A copied text up to this size travels next to the keys, so that it is there
+/// before a paste is. Anything bigger goes with the files.
+const SMALL: u64 = 60_000
+const BIG: u64 = 33_554_432
+pub const PATHS: u64 = 1_048_576
+
+/// What the other PC answers when asked for its copied files.
+pub const SENDING: u32 = 0
+pub const NONE_COPIED: u32 = 1
+pub const NOBODY_HERE: u32 = 2
+pub const BUSY: u32 = 3
+
+/// Sends a newly copied item. A big one is left for `send_big`, because it
+/// takes a while. Returns true when there is one.
+pub fn send_small(peer: i64) -> bool needs { Clip, remote.link.Wire } {
+    let kind = Clip.news()
+    if kind == 0 { return false }
+    if kind == 2 { return true }
+    if kind == 3 {
+        let _ = remote.link.Wire.send(peer, remote.link.CONTROL, b"CE\x00")
+        return false
+    }
+    let buf: Vec<u8> = Vec.filled(SMALL + 1, 0u8)
+    buf[0] = 'C'
+    let n = Clip.read(mut buf[1..])
+    if n <= 0 { return true }
+    let _ = remote.link.Wire.send(peer, remote.link.CONTROL, buf.view_of()[0..n.to_u64() + 1])
+    false
+}
+
+pub fn send_big(peer: i64) needs { Clip, remote.link.Wire } {
+    let buf: Vec<u8> = Vec.filled(BIG, 0u8)
+    let n = Clip.read(mut buf)
+    if n > 0 { let _ = remote.link.Wire.send(peer, remote.link.BULK, buf.view_of()[0..n.to_u64()]) }
+}
+
+/// Waits a moment for a big copied item. False when the line is gone.
+pub fn take_big(peer: i64, wait_ms: u32) -> bool needs { Clip, remote.link.Wire } {
+    let size = remote.link.Wire.copy_wait(peer, wait_ms)
+    if size < 0 { return false }
+    if size == 0 { return true }
+    let buf: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    let n = remote.link.Wire.recv(peer, remote.link.BULK, mut buf, 0)
+    if n > 0 { let _ = Clip.write(buf.view_of()[0..n.to_u64()]) }
+    true
+}
+
+/// Opens this PC for files, for the person signed in. False when nobody is.
+pub fn open_inbox(peer: i64, once: bool) -> bool needs { Clip, remote.link.Wire } {
+    let person = Clip.person()
+    let dir: [u8; 1000] = [0; 1000]
+    let n = Clip.inbox(person, mut dir)
+    if n <= 0 {
+        Clip.person_done(person)
+        close_inbox(peer)
+        return false
+    }
+    // The network part now owns `person` and lets it go.
+    remote.link.Wire.files_accept(peer, dir[0..n.to_u64()], person, if once { 1 } else { 0 }) == 1
+}
+
+pub fn close_inbox(peer: i64) needs { remote.link.Wire } {
+    let _ = remote.link.Wire.files_accept(peer, b"", 0, 0)
+}
+
+/// Sends the files that were copied on this PC, and says how that went.
+pub fn send_copied(peer: i64) -> u32 needs { Clip, remote.link.Wire } {
+    let person = Clip.person()
+    if person < 0 { return NOBODY_HERE }
+    let buf: Vec<u8> = Vec.filled(PATHS, 0u8)
+    let n = Clip.copied_files(mut buf)
+    if n <= 0 {
+        Clip.person_done(person)
+        return NONE_COPIED
+    }
+    if remote.link.Wire.files_send(peer, buf.view_of()[0..n.to_u64()], person) == 1 { SENDING } else { BUSY }
+}
+
+/// Puts files that just arrived on the clipboard, ready to paste.
+pub fn offer_landed(peer: i64, mut room: [u8]) needs { Clip, remote.link.Wire } {
+    let n = remote.link.Wire.files_text(peer, 2, mut room)
+    if n > 0 { let _ = Clip.offer_files(room[0..n.to_u64()]) }
+}
+
+/// Why files did not make it, in the words of whoever stopped them.
+fn reason(peer: i64, receiving: bool) -> str needs { remote.link.Wire } {
+    let buf: Vec<u8> = Vec.filled(2000, 0u8)
+    let n = remote.link.Wire.files_text(peer, if receiving { 1 } else { 0 }, mut buf)
+    if n <= 0 { return "The files did not arrive." }
+    (try std.bytes.to_str(buf.view_of()[0..n.to_u64()])).ok() ?? "The files did not arrive."
+}
+
+/// How files are doing in one direction.
+@derive(Copy, Eq)
+pub struct Going {
+    /// 0 nothing, 1 running, 2 done, 3 failed.
+    state: i64 = 0
+    /// Thousandths done.
+    part: i64 = 0
+}
+
+/// Takes both directions out of the one number the network part gives.
+pub fn going(look: i64, receiving: bool) -> Going {
+    if look < 0 { return Going {} }
+    let half = if receiving { look / 4_294_967_296 } else { look % 4_294_967_296 }
+    Going { state: half % 65_536, part: half / 65_536 }
+}
+
+/// The line to show when something changed, or nothing.
+pub fn line(before: Going, now: Going, receiving: bool) -> Option<str> {
+    if before == now { return .None }
+    if now.state == 1 {
+        let done = now.part / 10
+        return .Some(if receiving { "Getting files: $done%" } else { "Sending files: $done%" })
+    }
+    if now.state == 2 && before.state == 1 {
+        return .Some(if receiving { "Done. Paste them here with Ctrl+V." } else { "Done. Paste them there with Ctrl+V." })
+    }
+    .None
+}
+
+/// Follows files in one direction and shows the news in the screen window.
+pub fn follow(peer: i64, before: Going, receiving: bool) -> Going needs { Clip, remote.link.Wire, remote.media.Viewer } {
+    let now = going(remote.link.Wire.files_look(peer), receiving)
+    if now == before { return now }
+    // A small file can be done before anyone saw it start.
+    let from = if now.state >= 2 && before.state != 1 { Going { state: 1, part: 0 } } else { before }
+    if now.state == 2 && receiving {
+        let room: Vec<u8> = Vec.filled(PATHS, 0u8)
+        offer_landed(peer, mut room)
+    }
+    if line(from, now, receiving) is .Some(text) {
+        remote.media.Viewer.note(std.bytes.of_str(text), if now.state == 1 { now.part.to_i32() } else { -1 })
+    }
+    if now.state == 3 { remote.media.Viewer.note(std.bytes.of_str(reason(peer, receiving)), -1) }
+    now
+}
+
+test "both directions are read out of one number" {
+    let look = 1i64 + 420 * 65_536 + 2 * 4_294_967_296 + 1000 * 281_474_976_710_656
+    assert going(look, false) == Going { state: 1, part: 420 }
+    assert going(look, true) == Going { state: 2, part: 1000 }
+    assert going(-1, true) == Going {}
+}
+
+test "the line says what happens and nothing twice" {
+    let half = Going { state: 1, part: 505 }
+    assert line(Going {}, half, false) == .Some("Sending files: 50%")
+    assert line(half, half, false) is .None
+    assert line(half, Going { state: 2, part: 1000 }, true) == .Some("Done. Paste them here with Ctrl+V.")
+    assert line(Going { state: 2, part: 1000 }, Going {}, true) is .None
+}

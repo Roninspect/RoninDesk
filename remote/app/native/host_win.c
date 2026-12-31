@@ -1,5 +1,5 @@
-// The controlled PC: captures the main screen, compresses it to H.264 on the
-// graphics chip (or in software when that does not work), and plays back mouse
+// The controlled PC: captures the main screen, compresses it to
+// H.265 or H.264 on the graphics chip (or to H.264 in software), and plays back mouse
 // and keyboard input.
 //
 // All hs_* calls belong to one thread; in_* calls may come from another one.
@@ -20,7 +20,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define NAL_SPS 7
+#define NAL_SPS 7       // stream settings in H.264
+#define NAL_VPS 32      // and in H.265
 #define CHANGED (-2)   // the encoder settled its format; ask it again
 
 #define DROP(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
@@ -46,7 +47,7 @@ static struct {
     UINT32 header_len;
     uint32_t src_w, src_h, w, h, fps;
     uint32_t made_us;             // time spent on the last picture
-    int async, hardware, mf, need_input, have_output, com, want_key, timer, awake;
+    int async, hardware, hevc, mf, need_input, have_output, com, want_key, timer, awake;
     int64_t frame_no;
 } S;
 
@@ -106,7 +107,7 @@ static HRESULT video_type(IMFMediaType **out, const GUID *sub, uint32_t bitrate)
     IMFMediaType_SetUINT32(t, &MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     if (bitrate) {
         IMFMediaType_SetUINT32(t, &MF_MT_AVG_BITRATE, bitrate);
-        IMFMediaType_SetUINT32(t, &MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main);
+        IMFMediaType_SetUINT32(t, &MF_MT_MPEG2_PROFILE, S.hevc ? (UINT32)eAVEncH265VProfile_Main_420_8 : (UINT32)eAVEncH264VProfile_Main);
     }
     *out = t;
     return S_OK;
@@ -144,7 +145,7 @@ static int start_encoder(IMFActivate *act, int hardware, uint32_t bitrate) {
     // Key frames are sent on request, so a long gap here costs nothing.
     set_u32(&CODECAPI_AVEncMPVGOPSize, S.fps * 60u);
 
-    if (FAILED(video_type(&type, &MFVideoFormat_H264, bitrate))) goto fail;
+    if (FAILED(video_type(&type, S.hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264, bitrate))) goto fail;
     hr = IMFTransform_SetOutputType(S.enc, 0, type, 0);
     IMFMediaType_Release(type);
     type = NULL;
@@ -241,8 +242,8 @@ static IMFSample *make_sample(void) {
 static int first_nal(const uint8_t *p, DWORD n) {
     for (DWORD i = 0; i + 4 < n && i < 64; i++) {
         if (p[i] || p[i + 1] || p[i + 2] != 1) continue;
-        int kind = p[i + 3] & 31;
-        if (kind != 9) return kind;      // 9 only marks where a picture starts
+        int kind = S.hevc ? p[i + 3] >> 1 & 63 : p[i + 3] & 31;
+        if (kind != (S.hevc ? 35 : 9)) return kind;      // these only mark where a picture starts
     }
     return 0;
 }
@@ -283,7 +284,7 @@ static int64_t take_output(uint8_t *out, uint64_t cap) {
     IMFSample_GetUINT32(o.pSample, &MFSampleExtension_CleanPoint, &key);
     if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(o.pSample, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &p, NULL, &n))) {
         // Some encoders leave the stream settings out of key frames.
-        DWORD extra = key && S.header_len && first_nal(p, n) != NAL_SPS ? S.header_len : 0;
+        DWORD extra = key && S.header_len && first_nal(p, n) != (S.hevc ? NAL_VPS : NAL_SPS) ? S.header_len : 0;
         if ((uint64_t)n + extra <= cap) {
             memcpy(out, S.header, extra);
             memcpy(out + extra, p, n);
@@ -340,10 +341,13 @@ static int encoder_delivers(void) {
     return 0;
 }
 
-static int open_encoder(uint32_t bitrate, int allow_hardware) {
-    MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_NV12 };
-    MFT_REGISTER_TYPE_INFO out = { MFMediaType_Video, MFVideoFormat_H264 };
-    for (int hw = allow_hardware ? 1 : 0; hw >= 0; hw--) {
+// Best first: H.265 on the graphics chip, H.264 there, H.264 in software.
+static int open_encoder(uint32_t bitrate, int allow_hardware, int allow_hevc) {
+    for (int way = !allow_hardware ? 0 : allow_hevc ? 2 : 1; way >= 0; way--) {
+        MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_NV12 };
+        MFT_REGISTER_TYPE_INFO out = { MFMediaType_Video, way == 2 ? MFVideoFormat_HEVC : MFVideoFormat_H264 };
+        int hw = way > 0;
+        S.hevc = way == 2;
         IMFActivate **list = NULL;
         UINT32 count = 0;
         int ok = 0;
@@ -436,7 +440,7 @@ static int open_converter(void) {
 
 // Gets ready to capture, no wider than `max_w`. Returns (width << 16 | height) of
 // the video, or < 0.
-int64_t hs_open(uint32_t bitrate, uint32_t allow_hardware, uint32_t max_w, uint32_t fps) {
+int64_t hs_open(uint32_t bitrate, uint32_t allow_hardware, uint32_t max_w, uint32_t fps, uint32_t allow_hevc) {
     static const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     IDXGIAdapter1 *adapter = NULL;
     IDXGIOutput1 *output = NULL;
@@ -498,11 +502,12 @@ int64_t hs_open(uint32_t bitrate, uint32_t allow_hardware, uint32_t max_w, uint3
     if (SUCCEEDED(hr)) hr = MFCreateDXGIDeviceManager(&token, &S.mgr);
     if (SUCCEEDED(hr)) hr = IMFDXGIDeviceManager_ResetDevice(S.mgr, (IUnknown *)S.dev, token);
     if (FAILED(hr) || !open_converter()) { hs_close(); return -4; }
-    if (!open_encoder(bitrate, (int)allow_hardware)) { hs_close(); return -5; }
+    if (!open_encoder(bitrate, (int)allow_hardware, allow_hevc != 0)) { hs_close(); return -5; }
     return ((int64_t)S.w << 16) | S.h;
 }
 
 int64_t hs_is_hardware(void) { return S.hardware; }
+int64_t hs_hevc(void) { return S.hevc; }
 int64_t hs_made_us(void) { return S.made_us; }
 
 // Captures and compresses one picture into `out`.

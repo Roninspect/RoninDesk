@@ -10,7 +10,7 @@ fn line(s: str) needs { std.sys.Stdio } {
 
 
 fn run(cmd: str, arg: str, dir: str, name: str)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.setup.Sign, std.tasks.Tasks }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.share.Clip, remote.setup.Sign, std.tasks.Tasks }
     fails { remote.engine.Problem }
 {
     let keys = remote.engine.load_keys(dir)?
@@ -31,6 +31,20 @@ fn run(cmd: str, arg: str, dir: str, name: str)
         let (node, _) = remote.engine.open(keys.host)?
         line("hosting")
         remote.session.serve(dir, node, name, arg == "look-only")
+    } else if cmd == "control" {
+        let (node, _) = remote.engine.open(keys.viewer)?
+        for pc in saved {
+            let .Some(raw) = remote.trust.unhex(pc.host_id) else { continue }
+            line(match remote.session.control(node, raw, pc.name, dir) {
+                .ClosedHere => "closed"
+                .StoppedThere => "stopped there"
+                .Refused => "refused"
+                .Busy => "busy"
+                .Unreachable => "no answer"
+                .NoWindow => "no window"
+            })
+        }
+        remote.link.Wire.stop(node)
     } else if cmd == "status" {
         let (node, _) = remote.engine.open(keys.viewer)?
         for pc in saved {
@@ -45,13 +59,13 @@ fn run(cmd: str, arg: str, dir: str, name: str)
         }
         remote.link.Wire.stop(node)
     } else {
-        line("show-code | enter-code CODE | host | status")
+        line("show-code | enter-code CODE | host | control | status")
     }
 }
 
 /// The normal way to start: the window, with a worker behind it.
 fn app(dir: str, name: str, start_open: bool)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.setup.System, remote.setup.Tray, ui.WindowHost, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, remote.link.Wire, remote.media.Viewer, remote.share.Clip, remote.setup.System, remote.setup.Tray, remote.update.Fetch, ui.WindowHost, std.tasks.Tasks }
 {
     let board = std.sync.Shared.new_mutex(remote.desk.blank())
     defer std.sync.Shared.release_mutex(move board)
@@ -63,16 +77,18 @@ fn app(dir: str, name: str, start_open: bool)
                     std.sync.Shared.with_mutex(board) { mut b => b.phase = remote.desk.Phase.Bad { text: remote.engine.why(p) } }
                 }
             }
+            let news = fork { remote.update.work(board) }
             remote.window.show(board, name, start_open)
             std.sync.Shared.with_mutex(board) { mut b => b.quit = true }
             task.join_ok()
+            news.join_ok()
         }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let role = provide { remote.setup.System } { remote.setup.System.role() }
-    if role != remote.setup.WINDOW && role != remote.setup.TRAY { return provide { remote.link.Wire, remote.media.Host, remote.setup.Sign, remote.setup.System, std.tasks.PoolTasks } { in_background(role) } }
+    if role != remote.setup.WINDOW && role != remote.setup.TRAY { return provide { remote.link.Wire, remote.media.Host, remote.share.Clip, remote.setup.Sign, remote.setup.System, std.tasks.PoolTasks } { in_background(role) } }
     let dir = setting("REMOTE_DIR", "")
     let open = role != remote.setup.TRAY
     if dir == "" {
@@ -85,10 +101,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Ra
     let name = setting("REMOTE_NAME", setting("COMPUTERNAME", "My PC"))
     let cmd = setting("REMOTE_CMD", "")
     if cmd == "" {
-        provide { remote.link.Wire, remote.media.Viewer, remote.setup.System, remote.setup.Tray, ui.WindowHost, std.tasks.PoolTasks } { app(dir, name, open) }
+        provide { remote.link.Wire, remote.media.Viewer, remote.share.Clip, remote.setup.System, remote.setup.Tray, remote.update.Fetch, ui.WindowHost, std.tasks.PoolTasks } { app(dir, name, open) }
         return 0
     }
-    let r = provide { remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.setup.Sign, std.tasks.PoolTasks } { try run(cmd, setting("REMOTE_ARG", ""), dir, name) }
+    let r = provide { remote.link.Wire, remote.media.Host, remote.media.Viewer, remote.share.Clip, remote.setup.Sign, std.tasks.PoolTasks } { try run(cmd, setting("REMOTE_ARG", ""), dir, name) }
     match r {
         .Ok(_) => 0
         .Err(p) => {
@@ -101,7 +117,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Ra
 /// The parts that Windows starts: the service, its host part, and switching
 /// them on or off with administrator rights.
 fn in_background(role: i64) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, remote.link.Wire, remote.media.Host, remote.setup.Sign, remote.setup.System, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, remote.link.Wire, remote.media.Host, remote.share.Clip, remote.setup.Sign, remote.setup.System, std.tasks.Tasks }
 {
     if role == remote.setup.HOST {
         let .Some(dir) = remote.setup.folder(false) else { return 1 }
@@ -117,7 +133,7 @@ fn in_background(role: i64) -> u8
 }
 
 fn host(dir: str, name: str)
-    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Host, remote.setup.Sign, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Clock, remote.link.Wire, remote.media.Host, remote.share.Clip, remote.setup.Sign, std.tasks.Tasks }
     fails { remote.engine.Problem }
 {
     // Only the window makes keys, so this part never starts under a new identity.
