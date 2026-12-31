@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoninDesk: Peer-to-Peer Remote Desktop for Windows</title>
+<meta name="description" content="Fast peer-to-peer remote desktop for your own Windows PCs. No account, no ID number. Pair once, then connect over a direct, encrypted line.">
+<link rel="canonical" href="https://roninspect.github.io/RoninDesk/">
+<meta name="theme-color" content="#05070d">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="RoninDesk: peer-to-peer remote desktop for Windows">
+<meta property="og:description" content="Fast peer-to-peer remote desktop for your own Windows PCs. No account, no ID number. Pair once, then connect over a direct, encrypted line.">
+<meta property="og:url" content="https://roninspect.github.io/RoninDesk/">
+<meta property="og:image" content="https://roninspect.github.io/RoninDesk/banner.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="RoninDesk: see and control your other PC. Pair once, then just connect.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="site.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"RoninDesk","description":"Fast peer-to-peer remote desktop for your own Windows PCs. No account, no ID number. Pair once, then connect over a direct, encrypted line.","url":"https://roninspect.github.io/RoninDesk/","image":"https://roninspect.github.io/RoninDesk/banner.png","screenshot":"https://roninspect.github.io/RoninDesk/4-connected.png","operatingSystem":"Windows 11","applicationCategory":"UtilitiesApplication","softwareVersion":"0.3.1","fileSize":"9 MB","downloadUrl":"https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe","sameAs":"https://github.com/Roninspect/RoninDesk","author":{"@type":"Person","name":"Roninspect","url":"https://github.com/Roninspect"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<canvas id="sky" class="pixels" aria-hidden="true"></canvas>
+
+<header class="wrap">
+  <a class="name" href="./"><svg width="30" height="30" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="0" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="4" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="5" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="6" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="7" width="1.02" height="1.02" fill="#22c1f1"/><rect x="7" y="7" width="1.02" height="1.02" fill="#22c1f1"/></svg><span>RoninDesk</span></a>
+  <nav aria-label="Main"><a href="#start">How to use it</a><a href="#compare">Compare</a><a href="#questions">Questions</a><a href="https://github.com/Roninspect/RoninDesk">GitHub</a></nav>
+</header>
+
+<main>
+<div class="hero wrap">
+  <div data-calm>
+    <h1>Peer-to-peer remote desktop for your own Windows PCs</h1>
+    <p>Pair your two PCs once. From then on they know each other, and you just connect.</p>
+    <div class="row"><a class="slab go" href="https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe">Download for Windows</a><a class="slab" href="https://github.com/Roninspect/RoninDesk">See the code</a></div>
+    <p class="mono">Version 0.3.1, 9 MB, 64-bit Windows</p>
+  </div>
+  <div class="app">
+    <div class="window" role="group" aria-label="A demo of the RoninDesk window">
+      <canvas id="mini" class="pixels" aria-hidden="true"></canvas>
+      <div class="bar"><svg width="14" height="14" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="0" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="4" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="5" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="6" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="7" width="1.02" height="1.02" fill="#22c1f1"/><rect x="7" y="7" width="1.02" height="1.02" fill="#22c1f1"/></svg><span>RoninDesk</span></div>
+      <div class="top">
+        <div class="who"><svg width="24" height="24" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="0" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="0" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="1" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="2" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="3" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="0" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="2" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="4" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="6" y="4" width="0.8" height="1.02" fill="#eaf6f6"/><rect x="0" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="5" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="3" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="5" y="5" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="6" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="4" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="6" y="6" width="1.02" height="1.02" fill="#22c1f1"/><rect x="0" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="1" y="7" width="1.02" height="1.02" fill="#eaf6f6"/><rect x="5" y="7" width="1.02" height="1.02" fill="#22c1f1"/><rect x="7" y="7" width="1.02" height="1.02" fill="#22c1f1"/></svg><span class="mono">Home PC</span></div>
+        <strong>Office PC</strong>
+        <span class="state" id="state" role="status">Online and ready.</span>
+      </div>
+      <div class="panel">
+        <button class="slab go" id="connect" type="button">Connect</button>
+        <div class="how" id="how" hidden>F11 is full screen. Options are at the top of it.</div>
+        <div class="set" aria-hidden="true"><span>Connect by itself</span><span><b>On</b><b class="off">Off</b></span></div>
+        <div class="set" aria-hidden="true"><span>Let my other PC in</span><span><b>On</b><b class="off">Off</b></span></div>
+        <div class="set" aria-hidden="true"><span>Start with Windows</span><span><b class="on">On</b><b>Off</b></span></div>
+      </div>
+    </div>
+    <div class="under"><button type="button" id="hint" onclick="document.getElementById('connect').click()">Go on, press Connect</button><button type="button" id="again" hidden>Disconnect</button></div>
+  </div>
+</div>
+
+<div data-solid>
+<section>
+  <div class="wrap">
+    <h2>A private line, not a phone number</h2>
+    <p class="lead">When you pair, your two PCs swap cryptographic keys. From then on, the key is the address. RoninDesk never searches the network or tries addresses. It asks for one exact key.</p>
+    <div class="lines">
+      <div><h3>Most remote desktop apps</h3><p class="code id">482 913 077</p><p>Your PC gets an ID number. Anyone who has it can knock, and a password or an Accept button has to stop them.</p></div>
+      <div><h3>RoninDesk</h3><p class="code key">9f3c71ab04de&hellip;5b20e8</p><p>Only the PC that holds this key can answer, and only PCs you paired are let in. Anyone else is refused before they see a single pixel.</p></div>
+    </div>
+    <p class="lead">The line is made by <a href="https://github.com/n0-computer/iroh">iroh</a>. It goes straight from PC to PC when it can, even through home routers, with no port forwarding and no VPN. When a network blocks that, an encrypted relay carries it.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap fast">
+    <div>
+      <h2 class="big">14 <small>ms</small></h2>
+      <p class="lead">From one screen to the other at 60 frames a second, in 1920 x 1080. Measured with both ends on one PC, so your network’s own delay comes on top.</p>
+      <ul class="plain">
+        <li><b>Your mouse and keyboard go first.</b> They never wait behind the video.</li>
+        <li><b>It never plays catch-up.</b> On a slow line it skips old frames and shows you what is happening now.</li>
+        <li><b>The graphics card does the heavy work.</b> It captures the screen and, where it can, compresses it too.</li>
+        <li><b>Native code, no browser inside.</b> Written in <a href="https://blood-lang.org">Blood</a>, C and Rust.</li>
+      </ul>
+    </div>
+    <img src="5-options.png" width="425" height="390" loading="lazy" alt="RoninDesk options while connected: 62 fps, 14 ms, direct, with choices for quality and frames a second">
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>Set it up once</h2>
+    <p class="lead">Install RoninDesk on both PCs, then follow these three steps.</p>
+    <ol class="steps">
+      <li><h3>Show a code</h3><p>On one PC press <b>Show a code</b>. It works once, for 10 minutes.</p><img src="2-code.png" width="530" height="837" loading="lazy" alt="RoninDesk showing a pairing code with a Copy code button"></li>
+      <li><h3>Enter it on the other</h3><p>Press <b>Enter a code</b>, type or paste it, and press <b>Pair</b>.</p><img src="2-enter.png" width="530" height="837" loading="lazy" alt="RoninDesk asking for the pairing code from the other PC"></li>
+      <li><h3>Let yourself in</h3><p>On the PC you want to control, set <b>Let my other PC in</b> to On. Then press <b>Connect</b> on yours.</p><img src="4-connected.png" width="530" height="837" loading="lazy" alt="RoninDesk connected to the office PC, with its background in full colour"></li>
+    </ol>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <h2>RoninDesk, RustDesk or AnyDesk?</h2>
+    <p class="lead">They are bigger and do more. RoninDesk does one job: connecting your own Windows PCs.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Comparison table"><table>
+      <thead><tr><td></td><th scope="col">RoninDesk</th><th scope="col">RustDesk, AnyDesk</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Made for</th><td>Your own PCs</td><td>Your own PCs, and helping other people</td></tr>
+        <tr><th scope="row">How you reach a PC</th><td>Pair once, then its key is the address</td><td>An ID number, plus a password or an Accept button</td></tr>
+        <tr><th scope="row">Who can try to connect</th><td>Only PCs you paired</td><td>Anyone who has the ID</td></tr>
+        <tr><th scope="row">Works on</th><td>Windows</td><td>Windows, Mac, Linux and phones</td></tr>
+        <tr><th scope="row">Clipboard, sound, files</th><td>Not yet</td><td>Yes</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="questions">
+  <div class="wrap">
+    <h2>Questions</h2>
+    <details><summary>Do both PCs need to be on the same Wi-Fi?</summary><p>No. They can be on different networks in different places. Both just need internet.</p></details>
+    <details><summary>Do I need Windows Pro?</summary><p>RoninDesk does not use the Remote Desktop feature of Windows, which only lets you into Pro editions, so it should not matter. It has been tested on Windows 11 Pro, not on Home yet.</p></details>
+    <details><summary>Does somebody have to accept the connection?</summary><p>No. Once you switch on “Let my other PC in”, that PC can be reached whenever it is on, also after a restart. While it is being controlled it shows a small sign saying so.</p></details>
+    <details><summary>Can it wake a sleeping PC?</summary><p>No. For a PC you want to reach at any time, turn off sleep in Windows’ power settings.</p></details>
+    <details><summary>Why does Windows warn me about the download?</summary><p>The file is not signed, so Windows does not know the publisher. If it says “Windows protected your PC”, choose More info, then Run anyway. The source code is on GitHub if you want to look first.</p></details>
+    <details><summary>Is it safe?</summary><p>Only PCs you paired can get in, and everything between them is encrypted. A PC you pair gets full control, so only pair PCs that are yours, and never give a code to someone who asks for one. This is a young hobby project and nobody has audited its security.</p></details>
+  </div>
+</section>
+</div>
+
+<section class="end">
+  <div class="wrap"><div data-calm>
+    <h2>Your other PC is waiting</h2>
+    <p>Install it on both, pair them once, and that is it.</p>
+    <div class="row"><a class="slab go" href="https://github.com/Roninspect/RoninDesk/releases/latest/download/RoninDesk.Setup.exe">Download for Windows</a><a class="slab" href="https://github.com/Roninspect/RoninDesk#get-started">Read the full guide</a></div>
+  </div></div>
+</section>
+</main>
+
+<footer data-solid><div class="wrap">
+  <a href="https://github.com/Roninspect/RoninDesk">GitHub</a><a href="https://github.com/Roninspect/RoninDesk/releases">All versions</a><a href="https://github.com/Roninspect/RoninDesk/issues">Report a problem</a>
+  <p class="mono">RoninDesk is a hobby project and is not connected to RustDesk, AnyDesk or iroh.</p>
+</div></footer>
+</body>
+</html>

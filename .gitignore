@@ -21,3 +21,6 @@ settings.txt
 /remote/old/
 /remote/app-window.png
 /RoninDesk-logo.png
+
+# Local settings
+/.claude/
