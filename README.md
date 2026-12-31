@@ -2,6 +2,7 @@
 
 <p align="center">
 <b><a href="../../releases/latest">Download</a></b> ·
+<a href="#why-it-is-different">Why it is different</a> ·
 <a href="#get-started">Get started</a> ·
 <a href="#while-you-are-connected">Options</a> ·
 <a href="#problems-and-fixes">Problems and fixes</a> ·
@@ -9,18 +10,42 @@
 <a href="#build-it-yourself">Build it</a>
 </p>
 
-RoninDesk is a small remote desktop app for **your own Windows PCs**. Sit at one, use the other, whether it is in the next room or on another network. There is no account to make, no router to set up and no VPN to install.
+**Your other PC, as if you were sitting at it.** RoninDesk is a fast, native remote desktop app with its own private line between your PCs. There is no public ID for strangers to dial, no account, no router to set up and no VPN to install.
 
-It is written in [Blood](https://blood-lang.org), a new programming language, with C for the Windows parts and Rust for the network.
+It is written in [Blood](https://blood-lang.org), a new language that compiles to native code. C talks to Windows and the graphics card, and Rust with [iroh](https://github.com/n0-computer/iroh) makes the connection.
 
-## Why use it
+## Why it is different
 
-- **Set up once.** Pair your two PCs with a short code. They remember each other from then on.
+### ⚡ Built for speed
+
+Everything between your hand and the other screen is made to be short:
+
+- **Native code, no browser inside.** The whole setup file is 9 MB.
+- **The graphics card does the heavy work.** The screen is captured there and, where the card supports it, compressed there too.
+- **Your mouse and keyboard go first.** They never wait behind the video.
+- **Never plays catch-up.** On a slow line it skips old frames and shows you what is happening *now*.
+- **Up to 60 frames a second**, with quality that adjusts itself to your line.
+
+> **14 ms** from screen to screen at **60 fps** in 1920 x 1080. Measured with both ends on one PC, so your network's own delay comes on top. You see your real number live, in the bar at the top.
+
+### 🔒 A private line, not a phone number
+
+Most remote desktop apps give your PC an ID number. Anyone who has it can knock, and a password or an Accept button has to stop them.
+
+RoninDesk has no number. When you pair, your two PCs swap **cryptographic keys**, and from then on the key *is* the address:
+
+1. **No guessing.** Your PC does not search the network or try addresses. It asks for one exact key, and only the PC that holds it can answer.
+2. **The straightest path.** iroh opens a direct, encrypted line between the two, even through home routers. If a network blocks that, an encrypted relay carries it, and it moves to a direct line when it can.
+3. **Strangers get nothing.** A PC you did not pair is refused before it sees a single pixel.
+
+It is the idea behind a private network like Tailscale, built into the app, for just your PCs.
+
+### 🎯 Made for your own PCs
+
+- **Pair once.** One short code, one time.
+- **Nobody has to be there.** Your other PC lets you in by itself, also after a restart.
 - **See before you connect.** It shows whether your other PC is online.
-- **Nobody has to be there.** Your other PC can let you in by itself, without anyone pressing Accept.
-- **Direct when possible.** Your PCs talk straight to each other. A relay steps in only when they cannot.
-- **Out of the way.** It starts with Windows and waits next to the clock.
-- **You can tell at a glance.** The moving background is grey, and turns to colour once you are connected.
+- **You can tell at a glance.** The moving background is grey, and bursts into colour once you are connected.
 
 ## Get started
 
